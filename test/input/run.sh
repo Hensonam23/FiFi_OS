@@ -247,7 +247,9 @@ grep -Fq 'rm -f "$COMP_BIN"' "$ROOT/scripts/build-initramfs.sh"
 grep -Fq 'ERROR: fifi-compositor build failed' "$ROOT/scripts/build-initramfs.sh"
 grep -Fq 'ERROR: compositor has an unresolved runtime library' \
     "$ROOT/scripts/build-initramfs.sh"
-grep -Fq 'udev input discovery bundled' "$ROOT/scripts/build-initramfs.sh"
+grep -Fq 'cp -L "$UDEVD_BIN" "$STAGE/usr/lib/systemd/systemd-udevd"' \
+    "$ROOT/scripts/build-initramfs.sh"
+grep -Fq '"$STAGE/usr/lib/udev/rules.d"' "$ROOT/scripts/build-initramfs.sh"
 grep -Fq '60-input-id.rules' "$ROOT/scripts/build-initramfs.sh"
 grep -Fq 'systemd-udevd --daemon --resolve-names=never' \
     "$ROOT/initramfs/root/init"
