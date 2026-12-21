@@ -86,6 +86,9 @@ uint32_t ipc_topmost_z_in_rect(uint32_t rx, uint32_t ry, uint32_t rw, uint32_t r
 bool gui_builtin_covers(int32_t rx, int32_t ry, uint32_t rw, uint32_t rh, uint32_t ipc_z);
 void gui_term_scroll_page(int dir);
 void ipc_blit_all(void);
+int ipc_window_count(void);
+bool wayland_scene_changed(void);
+bool wayland_any_mapped(void);
 void ipc_draw_overlays(void);
 void ipc_draw_resize_handles(void);
 bool ipc_notify_draw(void);
@@ -518,24 +521,32 @@ static void *render_thread_fn(void *arg)
 
         if (!g_blanked) {
             gui_on_tick();
-            /* When a Wayland window (browser) is showing, repaint the desktop
-             * beneath it every frame so its transparent CSD shadow margin blends
-             * over the wallpaper instead of stale black. */
-            { extern bool wayland_any_mapped(void); extern void full_redraw(void);
-              if (wayland_any_mapped()) full_redraw(); }
-            ipc_blit_all();
-            wayland_blit_surfaces();
-            /* Lift a focused IPC window (e.g. the App Store) above Wayland/XWayland
-             * windows when it was raised more recently, matching the cross-layer
-             * input routing. No-op unless an IPC window's z_order beats the Wayland
-             * layer, so it costs nothing in the common case. */
-            { extern bool wayland_any_mapped(void); extern void ipc_overdraw_top(void);
-              if (wayland_any_mapped()) ipc_overdraw_top(); }
-            /* Panels stay above app windows (like any desktop shell): repaint the
-             * status bar + taskbar over whatever the Wayland layer just blitted. */
-            { extern bool wayland_any_mapped(void);
-              extern void draw_status_bar(void); extern void taskbar_draw(void);
-              if (wayland_any_mapped()) { draw_status_bar(); taskbar_draw(); } }
+            static bool s_wl_prev = false, s_overlay_active = false;
+            bool wl_now = wayland_any_mapped();
+            bool wl_changed = wayland_scene_changed();
+            /* Retain the completed frame while its scene is unchanged. GUI
+             * ticks still service input, clocks, and animations; IPC windows
+             * keep their existing continuous path until they track damage. */
+            bool repaint = console_has_dirty() || wl_changed ||
+                           ipc_window_count() > 0 || s_overlay_active;
+            if (repaint) {
+                /* Repaint underneath changed Wayland surfaces before blending
+                 * so transparent margins never accumulate or leave old pixels. */
+                extern void full_redraw(void);
+                if (wl_now || s_wl_prev) full_redraw();
+                ipc_blit_all();
+                wayland_blit_surfaces();
+                /* Keep focused IPC windows above the Wayland layer and panels
+                 * above application content, matching cross-layer hit testing. */
+                if (wl_now) {
+                    extern void ipc_overdraw_top(void);
+                    extern void draw_status_bar(void);
+                    extern void taskbar_draw(void);
+                    ipc_overdraw_top();
+                    draw_status_bar();
+                    taskbar_draw();
+                }
+            }
 
             /* Erase old cursor position from backbuf before flip */
             int32_t cx, cy; bool lb, rb;
@@ -555,24 +566,15 @@ static void *render_thread_fn(void *arg)
             ipc_draw_overlays();
             ipc_draw_resize_handles();
             ipc_draw_drag_overlay();
-            ipc_notify_draw();
+            s_overlay_active = ipc_notify_draw();
             gui_overdraw_top();           /* render built-in windows (Settings/Files/Viewer) above IPC */
             gui_draw_popups();
 
-            /* When Wayland windows are composited we full_redraw() + blit the
-             * whole desktop each frame; the per-rect dirty tracking can miss
-             * rows a moved/minimized window vacated, leaving stale trails in
-             * VRAM. Force the whole screen dirty so the flip always mirrors the
-             * backbuffer exactly. (Also covers the frame right after the last
-             * Wayland window closes, clearing its final footprint.) */
-            {
-                extern bool wayland_any_mapped(void);
-                static bool s_wl_prev = false;
-                bool wl_now = wayland_any_mapped();
-                if (wl_now || s_wl_prev)
-                    console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
-                s_wl_prev = wl_now;
-            }
+            /* A recomposed Wayland scene replaces the whole backbuffer. Include
+             * vacated rows after moves, minimize, or the final window's close. */
+            if (repaint && (wl_now || s_wl_prev))
+                console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
+            s_wl_prev = wl_now;
             flipped = console_flip_if_dirty();
             if (flipped && g_using_drm)
                 (void)console_last_flip_rows(&flip_y0, &flip_y1);

@@ -133,6 +133,23 @@ int main(void) {
     assert(!main->ssd);
     request(office, 51, ZXDG_TL_DECO_SET_MODE, &server, 1);
     assert(main->ssd && event(office, 51, ZXDG_TL_DECO_CONFIGURE, 2));
+
+    assert(wayland_scene_changed());
+    assert(!wayland_scene_changed()); /* unchanged page keeps its scanout */
+    main->x++;
+    assert(wayland_scene_changed());
+    assert(!wayland_scene_changed());
+    main->content_serial++;
+    assert(wayland_scene_changed()); /* same-size buffer, new content */
+    main->minimized = true;
+    assert(wayland_scene_changed());
+    main->minimized = false;
+    assert(wayland_scene_changed());
+    strcpy(main->title, "changed document");
+    assert(wayland_scene_changed());
+    main->mapped = false;
+    assert(wayland_scene_changed()); /* clear the vacated footprint */
+    assert(!wayland_scene_changed());
     puts("[window-controls-test] decorations, resize, minimize, restore, and polite close passed");
     return 0;
 }

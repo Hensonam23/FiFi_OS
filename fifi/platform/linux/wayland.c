@@ -411,6 +411,7 @@ typedef struct {
     uint32_t    *own_pix;
     size_t       own_cap;     /* allocated bytes of own_pix */
     int32_t      own_w, own_h;/* dimensions of the owned copy */
+    uint64_t     content_serial; /* changes whenever committed pixels are copied */
     int32_t      x, y;        /* position on screen */
     int32_t      w, h;
     char         title[128];
@@ -554,6 +555,7 @@ static wl_shm_buf_t *orphan_find(uint32_t id) {
 static int         g_wl_fd      = -1;   /* listening socket */
 static wl_client_t g_wl_clients[MAX_WL_CLIENTS];
 static uint32_t    g_global_serial = 1;
+static uint64_t    g_content_serial;
 static int         g_w = 1024, g_h = 768;  /* display size — set from framebuffer */
 static char        g_sock_path[128] = {0};
 
@@ -758,6 +760,7 @@ static void surface_copy_buffer(wl_surface_t *s, wl_shm_buf_t *b) {
     s->own_w = (int32_t)w;
     s->own_h = (int32_t)h;
     s->mapped = true;
+    s->content_serial = ++g_content_serial;
 }
 
 /* Server-allocated object ids (zwp_linux_buffer_params.created gives the client
@@ -3678,6 +3681,49 @@ bool wayland_browser_present(void) {
 }
 bool wayland_browser_minimized(void)      { return g_wl_minimized; }
 void wayland_browser_set_minimized(bool m){ g_wl_minimized = m; }
+
+/* Query once per render tick under the compositor mutex. An unchanged scene
+ * can keep its last scanout: a static browser page must not trigger a complete
+ * 2560x1600 wallpaper/alpha-blend/copy cycle sixty times every second. Pixel
+ * commits have their own serial; protocol frame callbacks alone do not count
+ * as damage. Geometry, chrome, stacking, focus, and removals also invalidate. */
+bool wayland_scene_changed(void) {
+    static uint64_t last_signature;
+    uint64_t signature = UINT64_C(14695981039346656037);
+#define SCENE_VALUE(value) do { signature ^= (uint64_t)(value); \
+    signature *= UINT64_C(1099511628211); } while (0)
+    SCENE_VALUE(g_wl_minimized);
+    SCENE_VALUE(g_focus_ci); SCENE_VALUE(g_focus_sid);
+    if (!g_wl_minimized) {
+        for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
+            wl_client_t *c = &g_wl_clients[ci];
+            if (!c->active) continue;
+            for (int oi = 0; oi < c->n_objs; oi++) {
+                if (c->objs[oi].type != OBJ_SURFACE) continue;
+                wl_surface_t *s = c->objs[oi].data;
+                if (!s || !s->mapped || !s->own_pix || s->minimized ||
+                    s->pending_destroy || xwl_root_empty(s)) continue;
+                SCENE_VALUE(ci); SCENE_VALUE(s->surface_id);
+                SCENE_VALUE(s->content_serial);
+                SCENE_VALUE(s->x); SCENE_VALUE(s->y);
+                SCENE_VALUE(s->own_w); SCENE_VALUE(s->own_h);
+                SCENE_VALUE(s->popup_x); SCENE_VALUE(s->popup_y);
+                SCENE_VALUE(s->sub_x); SCENE_VALUE(s->sub_y);
+                SCENE_VALUE(s->parent_surface_id);
+                SCENE_VALUE(s->z); SCENE_VALUE(s->ssd);
+                SCENE_VALUE(s->maximized); SCENE_VALUE(s->fullscreen);
+                SCENE_VALUE(s->is_popup); SCENE_VALUE(s->is_subsurface);
+                SCENE_VALUE(s->force_opaque);
+                for (size_t j = 0; j < sizeof s->title && s->title[j]; j++)
+                    SCENE_VALUE((unsigned char)s->title[j]);
+            }
+        }
+    }
+#undef SCENE_VALUE
+    bool changed = signature != last_signature;
+    last_signature = signature;
+    return changed;
+}
 
 /* ── Per-toplevel taskbar support ────────────────────────────────────────
  * Each mapped Wayland toplevel gets its own taskbar button. Buttons are

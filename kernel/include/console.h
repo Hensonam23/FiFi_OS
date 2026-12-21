@@ -52,6 +52,7 @@ uint64_t           console_pitch32(void);
  * at the end of each frame tick to push the completed frame to VRAM. */
 void console_backbuf_init(void);
 bool console_flip_if_dirty(void);
+bool console_has_dirty(void);
 /* Dirty range helpers — let the cursor layer force-flush specific rows */
 void      console_mark_dirty_rows(uint32_t y0, uint32_t y1);
 uint32_t *console_backbuf_ptr(void);

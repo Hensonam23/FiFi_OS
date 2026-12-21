@@ -1713,6 +1713,7 @@ void console_mark_dirty_rows(uint32_t y0, uint32_t y1) {
 }
 
 uint32_t *console_backbuf_ptr(void)     { return g_back; }
+bool console_has_dirty(void)           { return g_dirty; }
 uint64_t  console_backbuf_pitch32(void) { return g_back ? con.pitch32 : 0; }
 void console_set_scanout_ptr(uint32_t *pixels) {
     if (pixels) con.pix = pixels;
