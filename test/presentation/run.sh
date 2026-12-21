@@ -32,6 +32,11 @@ gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
 gcc -std=c11 -O2 -Wall -Wextra -Werror \
     "$ROOT/fifi/apps/terminal/terminal.c" -o "$TMP/fifi-terminal"
 "$TMP/fifi-terminal" --reflow-test
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
+    -ffunction-sections -fdata-sections \
+    "$ROOT/test/presentation/window_controls.c" -Wl,--gc-sections \
+    -o "$TMP/window-controls"
+"$TMP/window-controls"
 
 grep -Fq 'DRM_IOCTL_MODE_PAGE_FLIP' "$ROOT/fifi/platform/linux/drm.c"
 grep -Fq 'DRM_MODE_PAGE_FLIP_EVENT' "$ROOT/fifi/platform/linux/drm.c"

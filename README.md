@@ -49,7 +49,7 @@ The FiFi compositor is a native, static C program that takes exclusive control o
 | App Store: install / launch / update / uninstall / search, Installed tab, live catalog | **Working** |
 | App runtime: downloaded AppImages/apps launch via one unified launcher; real logos everywhere | **Working** |
 | Desktop icons: drag to reposition (persisted), right-click menu, Properties, double-click to open | **Working** |
-| Window controls for apps: LibreOffice gets a FiFi titlebar with close/minimize; LibreWolf draws its own minimize/maximize/close; Steam keeps its own chrome | **Working** |
+| Window controls: native Wayland LibreOffice gets FiFi minimize/maximize/close; LibreWolf and Steam keep their own controls | **Working on the laptop** |
 | X11 apps via XWayland: built-in X window manager presents apps as titled FiFi windows, no black X-root border | **Working** |
 | Update and power commands: updates plus `reboot` / `poweroff` work from the non-root terminal through fixed root-broker actions | **Working** |
 | Wallpapers: smooth aurora plus 6 presets (Northern, Nebula, Dusk, Ocean, Spring, Ember), and 2K/4K image backgrounds with Fill/Fit/Stretch/Center | **Working** |
@@ -94,7 +94,7 @@ Recent work:
 - **Game launch audio.** Steam forwards launch arguments and FiFi's PipeWire/Pulse socket into its runtime, so native games and Proton titles inherit working desktop audio instead of falling back to a silent ALSA device.
 - **Fullscreen X11 games.** SDL and Unity games that use override-redirect fullscreen windows now keep XWayland visible instead of running behind the desktop.
 - **Hybrid NVIDIA gaming.** FiFi builds NVIDIA's open modules against its exact kernel, bundles matching 64-bit and 32-bit GL/Vulkan userspace, and leaves Intel in charge of the desktop. The Play profile sends Steam games to the discrete GPU while other profiles allow the RTX GPU to runtime-suspend.
-- **App window controls.** LibreOffice (rootful XWayland) now gets a real FiFi titlebar with working close and minimize buttons above its menu bar, and the top bar auto-hides while it is maximized. LibreWolf draws its own titlebar with minimize/maximize/close. Steam stays borderless with its own chrome. Window buttons are large and easy to hit.
+- **LibreOffice window controls.** Native Wayland LibreOffice now gets the server-drawn frame it requests, with working minimize, maximize/restore, and close. Decoration negotiation preserves the selected window size and keeps the titlebar clear of the top panel. Minimizing one document leaves other windows visible; its taskbar button restores it. Close preserves LibreOffice's unsaved-document prompt. LibreWolf keeps its own controls and Steam keeps its own chrome.
 - **Update from the terminal.** Plain `update` now applies an in-place OS update from the selected stable or test channel. `fifi update` remains the check-only command and `fifi upgrade` applies app and OS updates together. An `xdg-open` shim lets apps open links in the browser (this also fixed LibreOffice's Download button).
 - **One managed browser copy.** Browser Setup and App Store now share the same LibreWolf/Firefox installation and verified update metadata; older Browser Setup copies migrate automatically, and LibreWolf updates come from its current Codeberg releases.
 - **Desktop visuals.** A smooth, seam-free aurora wallpaper plus six more presets, and 2K/4K image backgrounds with fit modes. Desktop icons open on double-click. The Files window re-renders crisply when resized.
@@ -360,6 +360,7 @@ Phases 1 through 6 put the project at **Beta 1.0**. The phases below are what re
   - [x] Prevent proportional desktop fonts from overlapping adjacent characters
   - [x] Reflow terminal output on resize and make offline health checks FiFi-aware
   - [x] Make root and desktop power commands work with the custom init
+  - [x] Restore native Wayland LibreOffice window buttons and test resize, minimize/restore, and unsaved-document close on the laptop
   - [ ] Complete the remaining settings and real-hardware behavior audit
 - [x] Smooth pointer and touchpad input on the real laptop
   - [x] Preserve unchanged evdev axes and multitouch slots across poll batches

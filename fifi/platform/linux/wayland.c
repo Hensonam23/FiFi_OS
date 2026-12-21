@@ -960,6 +960,11 @@ static void send_output_info(wl_client_t *c, uint32_t out_id) {
 static void send_toplevel_configure(wl_client_t *c, wl_surface_t *s,
                                      int32_t cw, int32_t ch,
                                      uint32_t st1, uint32_t st2) {
+    /* Decoration negotiation can send another configure before the first
+     * buffer arrives. Retain the requested size so that handshake does not
+     * accidentally replace a floating window with the whole output size. */
+    if (cw > 0) s->w = cw;
+    if (ch > 0) s->h = ch;
     /* Rootless-XWayland windows have no xdg_toplevel: a configure must resize
      * the X window instead. Position (s->x/y) is already set by the caller for
      * maximize/snap paths; push the new size + position to the X server. */
@@ -1327,6 +1332,7 @@ static void wl_maxarea(int32_t *mx, int32_t *my, int32_t *mw, int32_t *mh) {
 }
 static int32_t  g_prev_mx = -1, g_prev_my = -1;
 static uint8_t  g_prev_btns = 0;
+static void wl_toplevel_set_minimized(wl_client_t *c, wl_surface_t *s, bool m);
 
 /* Interactive move/resize state (driven by xdg_toplevel.move / .resize) */
 static int      g_iop = 0;          /* 0=none 1=move 2=resize */
@@ -1583,9 +1589,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                          * window within the desktop area whatever size the client
                          * actually committed. */
                         if (s->ssd && s->xdg_toplevel_id && !s->is_popup && !s->is_subsurface) {
-                            extern uint32_t console_font_height(void);
-                            int32_t fh3  = (int32_t)console_font_height();
-                            int32_t top3 = fh3 + 6 + SSD_TITLE_H;
+                            extern uint64_t desk_top(void); extern uint64_t desk_bot(void);
+                            int32_t top3 = (int32_t)desk_top() + SSD_TITLE_H;
                             /* Clamp an over-large first commit down to the work area.
                              * Electron apps (e.g. Bitwarden) ignore the initial
                              * configure and open at their saved full-output size; they
@@ -1615,7 +1620,7 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                             if (!s->maximized && !s->fullscreen) {
                                 if (s->x + s->own_w > g_w) s->x = g_w - s->own_w;
                                 if (s->x < 0) s->x = 0;
-                                int32_t bot3 = g_h - (fh3 + 10);
+                                int32_t bot3 = (int32_t)desk_bot();
                                 if (s->y + s->own_h > bot3) s->y = bot3 - s->own_h;
                                 if (s->y < top3) s->y = top3;
                             }
@@ -2165,9 +2170,15 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                 }
             }
         } else if (opcode == XDG_TOPLEVEL_SET_MINIMIZED) {
-            /* No-op for now: hiding the surface would strand the user (the FiFi
-             * taskbar has no entry to restore a Wayland window). Needs taskbar
-             * integration — deferred. The minimized field/blit-skip is ready. */
+            for (int i = 0; i < c->n_objs; i++) {
+                wl_obj_t *o = &c->objs[i];
+                if (o->type != OBJ_SURFACE || !o->data) continue;
+                wl_surface_t *s = o->data;
+                if (s->xdg_toplevel_id == obj_id) {
+                    wl_toplevel_set_minimized(c, s, true);
+                    break;
+                }
+            }
         } else if (opcode == XDG_TOPLEVEL_DESTROY) {
             wl_delete_obj(c, obj_id);
         }
@@ -2249,11 +2260,10 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&deco_id, args,     4);
             memcpy(&tl_id,   args + 4, 4);
             wl_new_obj(c, deco_id, OBJ_TL_DECO, NULL);
-            /* Answer the mode immediately — clients block their first commit on it.
-             * CLIENT mode: the app draws its own titlebar (its default), so real
-             * apps (LibreWolf/GTK/Electron) get working window controls. */
+            /* FiFi draws a frame by default; clients with their own chrome may
+             * request CLIENT mode before their first commit. */
             int dh = wl_begin_msg(c, deco_id, ZXDG_TL_DECO_CONFIGURE);
-            wl_push_u32(c, ZXDG_DECO_MODE_CLIENT);
+            wl_push_u32(c, ZXDG_DECO_MODE_SERVER);
             wl_end_msg(c, dh);
             if (!deco_try_attach(c, deco_id, tl_id) && g_n_pending_deco < MAX_PENDING_DECO) {
                 g_pending_deco[g_n_pending_deco].deco_id = deco_id;
@@ -2269,9 +2279,12 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
     /* ── zxdg_toplevel_decoration_v1 ─────────────────────────────────── */
     case OBJ_TL_DECO: {
         wl_surface_t *ds = obj ? obj->data : NULL;
-        if (opcode == ZXDG_TL_DECO_SET_MODE || opcode == ZXDG_TL_DECO_UNSET_MODE) {
-            /* Let the app decorate itself (its default titlebar + window controls). */
-            if (ds) deco_grant_csd(c, ds);
+        if (opcode == ZXDG_TL_DECO_SET_MODE && args_len >= 4) {
+            uint32_t mode; memcpy(&mode, args, 4);
+            if (ds && mode == ZXDG_DECO_MODE_SERVER) deco_grant_ssd(c, ds);
+            else if (ds && mode == ZXDG_DECO_MODE_CLIENT) deco_grant_csd(c, ds);
+        } else if (opcode == ZXDG_TL_DECO_UNSET_MODE) {
+            if (ds) deco_grant_ssd(c, ds);
         } else if (opcode == ZXDG_TL_DECO_DESTROY) {
             if (ds) { ds->ssd = false; ds->deco_id = 0; }
             wl_delete_obj(c, obj_id);
@@ -2288,10 +2301,12 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             wl_obj_t *so = wl_find_obj(c, surf_id);
             wl_surface_t *s = (so && so->type == OBJ_SURFACE) ? so->data : NULL;
             wl_new_obj(c, kdeco_id, OBJ_KDE_DECO, s);
-            /* Client mode: the toolkit draws its own titlebar (its default). */
-            if (s) s->ssd = false;
+            /* Match the manager's advertised Server default. GTK LibreOffice
+             * relies on it and has no client-side window buttons to fall back
+             * to. Firefox can still explicitly request Client mode below. */
+            if (s) s->ssd = true;
             int mh = wl_begin_msg(c, kdeco_id, 0 /* mode */);
-            wl_push_u32(c, 1 /* Client */);
+            wl_push_u32(c, 2 /* Server */);
             wl_end_msg(c, mh);
             wl_client_flush(c);
         }
@@ -2300,11 +2315,14 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
     /* ── org_kde_kwin_server_decoration ──────────────────────────────────── */
     case OBJ_KDE_DECO: {
         wl_surface_t *ks = obj ? obj->data : NULL;
-        if (opcode == 1 /* request_mode(mode) */) {
-            if (ks) ks->ssd = false;   /* Client mode: app draws its own titlebar */
+        if (opcode == 1 /* request_mode(mode) */ && args_len >= 4) {
+            uint32_t mode; memcpy(&mode, args, 4);
+            if (mode > 2) break;   /* None=0, Client=1, Server=2 */
+            if (ks) ks->ssd = mode == 2;
             int mh = wl_begin_msg(c, obj_id, 0 /* mode */);
-            wl_push_u32(c, 1 /* Client */);
+            wl_push_u32(c, mode);
             wl_end_msg(c, mh);
+            if (ks && ks->xdg_toplevel_id) send_xdg_surface_configure(c, ks);
             wl_client_flush(c);
         } else if (opcode == 0 /* release */) {
             if (ks) ks->ssd = false;
@@ -3069,6 +3087,35 @@ static void wl_send_kbd_leave(wl_client_t *c, uint32_t surf_id) {
     wl_end_msg(c, h);
 }
 
+/* Minimize exactly one window and its render subsurfaces. Other documents and
+ * other apps stay visible, and the existing taskbar entry restores this tree. */
+static void wl_toplevel_set_minimized(wl_client_t *c, wl_surface_t *s, bool m) {
+    if (!c || !s) return;
+    int ci = (int)(c - g_wl_clients);
+    for (int oi = 0; oi < c->n_objs; oi++) {
+        if (c->objs[oi].type != OBJ_SURFACE || !c->objs[oi].data) continue;
+        wl_surface_t *child = c->objs[oi].data, *ancestor = child;
+        for (int depth = 0; ancestor && depth < 16; depth++) {
+            if (ancestor == s) {
+                child->minimized = m;
+                if (m && ci == g_kbd_ci && child->surface_id == g_kbd_sid) {
+                    wl_send_kbd_leave(c, g_kbd_sid);
+                    g_kbd_ci = -1; g_kbd_sid = 0;
+                }
+                if (m && ci == g_focus_ci && child->surface_id == g_focus_sid) {
+                    wl_send_ptr_leave(c, g_focus_sid);
+                    g_focus_ci = -1; g_focus_sid = 0;
+                }
+                break;
+            }
+            if (!ancestor->is_subsurface) break;
+            wl_obj_t *parent = wl_find_obj(c, ancestor->parent_surface_id);
+            ancestor = parent && parent->type == OBJ_SURFACE ? parent->data : NULL;
+        }
+    }
+    if (m) { pointer_constraints_refresh(); wl_client_flush(c); }
+}
+
 /* Deliver mouse events to Wayland surfaces.
  * Call from main.c after input_poll() with current mouse state. */
 void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
@@ -3232,16 +3279,16 @@ void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
                 int32_t rel = mx - bar_s->x;
                 int32_t bw  = bar_s->own_w;
                 wl_client_t *bc = &g_wl_clients[bar_ci];
-                extern uint32_t console_font_height(void);
-                int32_t fh2 = (int32_t)console_font_height();
-                int32_t top = fh2 + 6 + SSD_TITLE_H;
+                extern uint64_t desk_top(void);
+                int32_t top = (int32_t)desk_top() + SSD_TITLE_H;
                 if (bar_s->is_xwl_root) {
                     /* Rootful X screen (LibreOffice): fixed fullscreen, so only the
                      * close + minimize buttons act — maximize/restore/drag are no-ops
                      * (the app already fills the work area). Generous zones (32px each)
                      * to match the spaced-out button glyphs. */
                     if (rel >= bw - 36)                          toplevel_request_close(bc, bar_s);
-                    else if (rel >= bw - 100 && rel < bw - 68)   g_wl_minimized = true;
+                    else if (rel >= bw - 100 && rel < bw - 68)
+                        wl_toplevel_set_minimized(bc, bar_s, true);
                     g_prev_mx = mx; g_prev_my = my; g_prev_btns = btns;
                     return;
                 }
@@ -3277,7 +3324,7 @@ void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
                     }
                     wl_client_flush(bc);
                 } else if (rel >= bw - 100) {             /* minimize (taskbar restores) */
-                    g_wl_minimized = true;
+                    wl_toplevel_set_minimized(bc, bar_s, true);
                 } else {
                     /* Double-click on the titlebar = maximize/restore toggle
                      * (single press starts a drag-move as before). */
@@ -3702,11 +3749,10 @@ void wayland_toplevel_activate(int idx) {
     for (int i = 0; ; i++) { wl_surface_t *o = wl_nth_toplevel(i, NULL);
                              if (!o) break; if (!o->minimized && o->z > maxz) maxz = o->z; }
     if (!s->minimized && !g_wl_minimized && s->z == maxz) {
-        wl_client_set_minimized(ci, true);           /* minimize the whole window */
-        if (g_kbd_ci == ci) { g_kbd_ci = -1; g_kbd_sid = 0; }
+        wl_toplevel_set_minimized(&g_wl_clients[ci], s, true);
         return;
     }
-    wl_client_set_minimized(ci, false);              /* restore */
+    wl_toplevel_set_minimized(&g_wl_clients[ci], s, false);
     g_wl_minimized = false;
     wl_toplevel_raise(s);
     extern void gui_wl_raise(void);
