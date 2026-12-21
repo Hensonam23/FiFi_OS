@@ -30,6 +30,7 @@ SRCS := \
     ../platform/linux/vfs_posix.c \
     ../platform/linux/drm.c \
     ../platform/linux/gpu.c \
+    ../platform/linux/app_icons.c \
     ../platform/linux/audio.c \
     ../platform/linux/ipc.c \
     ../platform/linux/wayland.c \
@@ -80,6 +81,9 @@ $(BUILD)/comp/drm.o: ../platform/linux/drm.c | $(BUILD)/comp
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/comp/gpu.o: ../platform/linux/gpu.c ../platform/linux/include/gpu.h | $(BUILD)/comp
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/comp/app_icons.o: ../platform/linux/app_icons.c ../platform/linux/include/app_icons.h | $(BUILD)/comp
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/comp/audio.o: ../platform/linux/audio.c | $(BUILD)/comp

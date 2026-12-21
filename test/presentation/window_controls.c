@@ -143,6 +143,12 @@ int main(void) {
 
     assert(wayland_scene_changed());
     assert(!wayland_scene_changed()); /* unchanged page keeps its scanout */
+    const uint32_t app_id_request[] = { 6, 0x61657473u, 0x0000006du }; /* "steam" */
+    request(office, main->xdg_toplevel_id, XDG_TOPLEVEL_SET_APP_ID, app_id_request, 3);
+    char app_id[16];
+    assert(wayland_toplevel_app_id(0,app_id,sizeof app_id));
+    assert(!strcmp(app_id,"steam"));
+    assert(wayland_scene_changed());
     main->x++;
     assert(wayland_scene_changed());
     assert(!wayland_scene_changed());

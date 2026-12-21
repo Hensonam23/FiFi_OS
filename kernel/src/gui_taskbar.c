@@ -2,6 +2,7 @@
 #ifdef __linux__
 #include <string.h>
 #include <stdlib.h>
+#include "app_icons.h"
 #endif
 
 /* ── Taskbar ─────────────────────────────────────────────────────────── */
@@ -53,7 +54,7 @@ uint64_t g_dock_tray_left = 0;    /* nonzero => draw the tray inline at this x (
 static uint64_t tray_width(void) { return g_theme.statusbar ? 0u : (g_tray_total_w ? g_tray_total_w : 200u); }
 
 /* Width of the app-dock run: favorites + open-window pills (no logo/tray). */
-uint64_t favbar_run_w(void) {
+int taskbar_running_count(void) {
     int npill = 0;
     __attribute__((weak)) int ipc_window_count(void);
     if (ipc_window_count) { int n = ipc_window_count(); npill += n < 8 ? n : 8; }
@@ -61,7 +62,10 @@ uint64_t favbar_run_w(void) {
     __attribute__((weak)) int wayland_toplevel_count(void);
     if (wayland_toplevel_count) npill += wayland_toplevel_count();
 #endif
-    return favbar_w() + (uint64_t)npill * (taskbtn_w() + TASKBTN_GAP);
+    return npill < 12 ? npill : 12;
+}
+uint64_t favbar_run_w(void) {
+    return favbar_w() + (uint64_t)taskbar_running_count() * (taskbtn_w() + TASKBTN_GAP);
 }
 
 /* Launcher (logo) left X. For a CENTERED dock the launcher is the first item of
@@ -122,9 +126,51 @@ uint64_t taskbtn_start_x(void) {
 }
 
 uint64_t taskbtn_w(void) {
-    uint64_t fw = console_font_width();
-    uint64_t w  = 16u * fw;   /* fits "Security Center" (15 chars) + margin */
-    return w > (uint64_t)TASKBTN_W ? w : (uint64_t)TASKBTN_W;
+    return TASKBAR_H + 8u;
+}
+
+bool taskbar_task_rect(int slot, uint64_t *x, uint64_t *y, uint64_t *w, uint64_t *h) {
+    if (slot < 0 || slot >= taskbar_running_count()) return false;
+    *h = TASKBAR_H;
+    if (panel_is_vertical()) {
+        *x = panel_x(); *w = TASKBAR_H;
+        *y = vpanel_fav_y0() + (uint64_t)favbar_count()*(TASKBAR_H+TASKBTN_GAP) +
+             8u + (uint64_t)slot*(TASKBAR_H+TASKBTN_GAP);
+        return *y + *h <= console_fb_height();
+    }
+    *x = taskbtn_start_x() + (uint64_t)slot*(taskbtn_w()+TASKBTN_GAP);
+    *y = panel_y(); *w = taskbtn_w();
+    return *x + *w <= console_fb_width();
+}
+int taskbar_task_hit(int32_t x, int32_t y) {
+    if (x < 0 || y < 0 || (g_theme.panel_autohide && !g_panel_revealed)) return -1;
+    for (int i = 0; i < taskbar_running_count(); i++) {
+        uint64_t bx,by,w,h;
+        if (taskbar_task_rect(i,&bx,&by,&w,&h) && (uint64_t)x >= bx &&
+            (uint64_t)x < bx+w && (uint64_t)y >= by && (uint64_t)y < by+h) return i;
+    }
+    return -1;
+}
+
+static bool taskbar_window_info(int slot, char *title, int size, char *id, int id_size, bool *focused) {
+    __attribute__((weak)) int ipc_window_count(void);
+    __attribute__((weak)) bool ipc_window_info(int, char *, int, bool *);
+    __attribute__((weak)) bool ipc_window_app_id(int,char *,int);
+    int nipc = ipc_window_count ? ipc_window_count() : 0; if (nipc > 8) nipc = 8;
+    if (id && id_size > 0) id[0] = 0;
+    if (slot < nipc) {
+        if(ipc_window_app_id && id)ipc_window_app_id(slot,id,id_size);
+        return ipc_window_info && ipc_window_info(slot,title,size,focused);
+    }
+#ifdef __linux__
+    __attribute__((weak)) bool wayland_toplevel_info(int,char *,int,bool *);
+    __attribute__((weak)) bool wayland_toplevel_app_id(int,char *,int);
+    int idx = slot-nipc;
+    if (wayland_toplevel_app_id && id) wayland_toplevel_app_id(idx,id,id_size);
+    return wayland_toplevel_info && wayland_toplevel_info(idx,title,size,focused);
+#else
+    return false;
+#endif
 }
 
 /* Window titles (e.g. "Google — LibreWolf") contain UTF-8 punctuation the PSF
@@ -161,8 +207,8 @@ static void taskbar_ascii_label(const char *in, char *out, size_t n) {
 
 /* Rounded-pill task button: gradient fill + 2px corner softening + underline
  * running/focused indicator (KDE Plasma style). */
-void taskbar_pill(uint64_t bx, uint64_t ty, uint64_t tbw, const char *label_raw,
-                  bool vis, bool focused, bool hov) {
+static void taskbar_icon_button(uint64_t bx, uint64_t ty, uint64_t tbw, const char *label_raw,
+                                const char *app_id, bool vis, bool focused, bool hov) {
     char label[64];
     taskbar_ascii_label(label_raw ? label_raw : "", label, sizeof label);
     /* Apps title as "<page/doc> - <App>"; show just the app name (matches the
@@ -171,7 +217,6 @@ void taskbar_pill(uint64_t bx, uint64_t ty, uint64_t tbw, const char *label_raw,
     for (size_t j = 1; label[j] && label[j + 1]; j++)
         if (label[j] == '-' && label[j - 1] == ' ' && label[j + 1] == ' ')
             lbl = &label[j + 2];
-    uint64_t fw = console_font_width();
     uint64_t fh = console_font_height();
     uint64_t ph = TASKBAR_H - 6u;
     /* Focused pill picks up the theme accent (bright→deep gradient); other states
@@ -199,12 +244,57 @@ void taskbar_pill(uint64_t bx, uint64_t ty, uint64_t tbw, const char *label_raw,
                           focused ? col_mix(g_theme.accent, 0x00ffffffu, 70u)
                                   : col_scale(g_theme.accent, 170u, 255u));
     }
-    uint64_t max_ch   = tbw / fw;
-    uint64_t label_w  = gui_text_width(lbl);
-    uint64_t lpx      = bx + (tbw > label_w ? (tbw - label_w) / 2u : 0u);
-    uint64_t lpy      = ty + (TASKBAR_H - fh) / 2u;
-    gui_draw_str_clip_fg(lpx, lpy, lbl,
-                         focused ? 0x00f0f6ffu : COL_TASKBTN_FG, max_ch);
+    uint64_t size = ph > 4u ? ph-4u : ph;
+#ifdef __linux__
+    uint32_t iw=0, ih=0;
+    const uint32_t *image = fifi_app_icon(app_id,lbl,&iw,&ih);
+    if (image && iw && ih) {
+        uint64_t dw=size, dh=size;
+        if (iw > ih) dh = size*ih/iw; else dw = size*iw/ih;
+        if (!dw) dw=1; if (!dh) dh=1;
+        console_blit_scaled_alpha(image,iw,ih,bx+(tbw-dw)/2u,ty+(TASKBAR_H-dh)/2u,dw,dh);
+        return;
+    }
+#else
+    (void)app_id;
+#endif
+    char initial[2] = { lbl[0] ? lbl[0] : '?', 0 };
+    uint64_t width = gui_text_width(initial);
+    gui_draw_str_fg(bx+(tbw>width?(tbw-width)/2u:0u),ty+(TASKBAR_H-fh)/2u,
+                     initial,focused?0x00f0f6ffu:COL_TASKBTN_FG);
+}
+void taskbar_pill(uint64_t bx,uint64_t ty,uint64_t w,const char *label,bool vis,bool focused,bool hov) {
+    taskbar_icon_button(bx,ty,w,label,NULL,vis,focused,hov);
+}
+static void taskbar_running_draw(void) {
+    for (int i=0; i<taskbar_running_count(); i++) {
+        uint64_t x,y,w,h; char title[128]="App",id[128]=""; bool focused=false;
+        if (!taskbar_task_rect(i,&x,&y,&w,&h) ||
+            !taskbar_window_info(i,title,sizeof title,id,sizeof id,&focused)) continue;
+        taskbar_icon_button(x,y,w,title,id,true,focused,g_taskbtn_hover==i);
+    }
+}
+void taskbar_window_tooltip(void) {
+    if (g_taskbtn_hover < 0 || g_launcher_open) return;
+    char title[128]="App"; bool focused=false;
+    uint64_t x,y,w,h;
+    if (!taskbar_task_rect(g_taskbtn_hover,&x,&y,&w,&h) ||
+        !taskbar_window_info(g_taskbtn_hover,title,sizeof title,NULL,0,&focused)) return;
+    char label[128]; taskbar_ascii_label(title,label,sizeof label);
+    uint64_t tw=gui_text_width(label)+16u, th=console_font_height()+12u;
+    uint64_t sw=console_fb_width(),sh=console_fb_height();
+    if (tw>sw) tw=sw;
+    uint64_t tx=x+(w>tw?(w-tw)/2u:0u),ty=y>th+6u?y-th-6u:y+h+6u;
+    if (panel_is_vertical()) { tx=x+w+6u; ty=y; if(tx+tw>sw)tx=x>tw+6u?x-tw-6u:0u; }
+    if(tx+tw>sw)tx=sw-tw; if(ty+th>sh)ty=sh>th?sh-th:0;
+    console_fill_rect(tx,ty,tw,th,0x00131d2cu);
+    console_fill_rect(tx,ty,tw,1u,g_theme.accent);
+    uint64_t used=0,limit=tw>16u?tw-16u:0u;
+    for(size_t i=0;label[i];i++) {
+        uint64_t advance=console_glyph_advance_cp((unsigned char)label[i]);
+        if(used+advance>limit){label[i]=0;break;} used+=advance;
+    }
+    gui_draw_str_fg(tx+8u,ty+6u,label,0x00eef3ffu);
 }
 
 void taskbar_draw_btn(int slot, const char *label) {
@@ -728,6 +818,7 @@ void taskbar_draw_vertical(void) {
                                   : col_scale(g_theme.accent, 165u, 255u));
         }
     }
+    taskbar_running_draw();
 }
 
 int favbar_hit(int32_t mx, int32_t my) {
@@ -859,43 +950,7 @@ void taskbar_draw(void) {
      * Settings/Viewer) plus user-pinned apps, each with a running indicator. */
     favbar_draw();
 
-    /* ── Running IPC app windows (labeled pills, after the favorites strip) ── */
-    __attribute__((weak)) int  ipc_window_count(void);
-    __attribute__((weak)) bool ipc_window_info(int slot, char *title, int max, bool *focused);
-    if (ipc_window_count && ipc_window_info) {
-        int nipc = ipc_window_count();
-        for (int wi = 0; wi < nipc && wi < 8; wi++) {
-            char ipc_title[20] = "App";
-            bool ipc_focused = false;
-            ipc_window_info(wi, ipc_title, (int)sizeof(ipc_title), &ipc_focused);
-            uint64_t ibtw = taskbtn_w();
-            uint64_t bx = taskbtn_start_x() + (uint64_t)wi * (ibtw + TASKBTN_GAP);
-            taskbar_pill(bx, ty, ibtw, ipc_title, true, ipc_focused, false);
-        }
-    }
-
-    /* ── Wayland windows: one task button per toplevel (after IPC buttons) ── */
-#ifdef __linux__
-    {
-        __attribute__((weak)) int  wayland_toplevel_count(void);
-        __attribute__((weak)) bool wayland_toplevel_info(int, char *, int, bool *);
-        if (wayland_toplevel_count && wayland_toplevel_info) {
-            int nipc = (ipc_window_count) ? ipc_window_count() : 0;
-            int base = (nipc < 8 ? nipc : 8);
-            uint64_t ibtw = taskbtn_w();
-            int nwl = wayland_toplevel_count();
-            for (int wi = 0; wi < nwl && base + wi < 12; wi++) {
-                /* Big enough for a full window title: a 24-byte buffer truncated
-                 * "Restore Session — LibreWolf" mid-word to "…— Lib", and the
-                 * " - " app-name split then left just "Lib" on the pill. */
-                char t[96] = "App"; bool f = false;
-                wayland_toplevel_info(wi, t, (int)sizeof(t), &f);
-                uint64_t bx = taskbtn_start_x() + (uint64_t)(base + wi) * (ibtw + TASKBTN_GAP);
-                taskbar_pill(bx, ty, ibtw, t, true, f, false);
-            }
-        }
-    }
-#endif
+    taskbar_running_draw();
 
     taskbar_draw_tray();
 }

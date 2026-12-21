@@ -17,6 +17,15 @@ gcc "${common[@]}" $drm_cflags -c "$ROOT/fifi/platform/linux/drm.c" \
     -o "$TMP/drm.o"
 gcc "${common[@]}" -c "$ROOT/kernel/src/console.c" -o "$TMP/console.o"
 gcc "${common[@]}" -c "$ROOT/fifi/platform/linux/gpu.c" -o "$TMP/gpu.o"
+gcc "${common[@]}" -Wno-misleading-indentation \
+    -DFIFI_APPS_DIR="\"$TMP/apps\"" -DFIFI_ICON_DIR="\"$TMP/icons\"" \
+    "$ROOT/test/presentation/app_icons.c" "$ROOT/fifi/platform/linux/png.c" \
+    "$ROOT/fifi/platform/linux/vendor/lodepng.c" -o "$TMP/app-icons"
+"$TMP/app-icons"
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
+    -ffunction-sections -fdata-sections "$ROOT/test/presentation/dock_windows.c" \
+    -Wl,--gc-sections -o "$TMP/dock-windows"
+"$TMP/dock-windows"
 gcc "${common[@]}" -ffunction-sections -fdata-sections \
     "$ROOT/test/presentation/alpha_layer.c" -Wl,--gc-sections -o "$TMP/alpha-layer"
 "$TMP/alpha-layer"

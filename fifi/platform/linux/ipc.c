@@ -43,6 +43,7 @@ typedef struct {
     bool     maximized;    /* fully maximized (zone 3) — top status bar auto-hides */
     uint32_t pre_snap_x, pre_snap_y, pre_snap_w, pre_snap_h;
     char     title[64];
+    char     app_id[64];    /* executable identity from the authenticated peer */
     /* partial-read state */
     uint8_t  hdr[IPC_HDR_SZ];
     int      hdr_got;
@@ -596,6 +597,14 @@ void ipc_poll(void) {
                 memset(&g_clients[i], 0, sizeof(g_clients[i]));
                 g_clients[i].fd     = fd;
                 g_clients[i].active = true;
+                char link[64], executable[512];
+                snprintf(link,sizeof link,"/proc/%ld/exe",(long)cr.pid);
+                ssize_t n=readlink(link,executable,sizeof executable-1);
+                if(n>0) {
+                    executable[n]=0;
+                    const char *base=strrchr(executable,'/');
+                    snprintf(g_clients[i].app_id,sizeof g_clients[i].app_id,"%.63s",base?base+1:executable);
+                }
                 fprintf(stderr, "[ipc] new app client (slot %d)\n", i);
                 accepted = true;
                 break;
@@ -1394,6 +1403,17 @@ int ipc_window_count(void) {
     for (int i = 0; i < IPC_MAX_APPS; i++)
         if (g_clients[i].active && g_clients[i].fd >= 0 && g_clients[i].win_w > 0) n++;
     return n;
+}
+
+bool ipc_window_app_id(int slot,char *id,int size) {
+    if(!id || size<1) return false;
+    for(int i=0;i<IPC_MAX_APPS;i++) {
+        if(!g_clients[i].active || g_clients[i].fd<0 || !g_clients[i].win_w) continue;
+        if(slot--!=0) continue;
+        int n=0; while(n<size-1 && g_clients[i].app_id[n])n++;
+        memcpy(id,g_clients[i].app_id,(size_t)n); id[n]=0; return true;
+    }
+    return false;
 }
 
 /* Fill title (truncated to title_max-1) and focused flag for the nth window.

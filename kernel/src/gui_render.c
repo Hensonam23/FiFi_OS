@@ -1121,6 +1121,7 @@ void help_draw(void) {
  * Called from main.c after ipc_blit_all / ipc_draw_overlays so they are
  * never covered by IPC app framebuffers. */
 void gui_draw_popups(void) {
+    taskbar_window_tooltip();
     /* Reveal the auto-hidden top bar as an overlay while the cursor is at the very
      * top edge and a window is maximized. Drawn here (after the IPC blit) so it sits
      * above IPC/Wayland app framebuffers, not behind them. */

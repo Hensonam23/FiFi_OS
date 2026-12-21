@@ -416,6 +416,7 @@ typedef struct {
     int32_t      x, y;        /* position on screen */
     int32_t      w, h;
     char         title[128];
+    char         app_id[128];
     bool         mapped;      /* has been committed at least once with a buffer */
     uint32_t     xdg_surface_id;
     uint32_t     xdg_toplevel_id;
@@ -2034,7 +2035,18 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
 
     /* ── xdg_toplevel ────────────────────────────────────────────────── */
     case OBJ_XDG_TOPLEVEL:
-        if (opcode == XDG_TOPLEVEL_SET_TITLE && args_len >= 4) {
+        if (opcode == XDG_TOPLEVEL_SET_APP_ID && args_len >= 4) {
+            uint32_t n; memcpy(&n, args, 4);
+            if (n && n <= args_len - 4u) {
+                for (int i = 0; i < c->n_objs; i++) {
+                    if (c->objs[i].type != OBJ_SURFACE || !c->objs[i].data) continue;
+                    wl_surface_t *s = c->objs[i].data;
+                    if (s->xdg_toplevel_id != obj_id) continue;
+                    size_t len = n < sizeof s->app_id ? n : sizeof s->app_id-1;
+                    memcpy(s->app_id, args+4, len); s->app_id[len] = 0;
+                }
+            }
+        } else if (opcode == XDG_TOPLEVEL_SET_TITLE && args_len >= 4) {
             uint32_t slen; memcpy(&slen, args, 4);
             if (slen > 0 && slen < args_len) {
                 /* Find surface with this toplevel */
@@ -3717,6 +3729,8 @@ bool wayland_scene_changed(void) {
                 SCENE_VALUE(s->force_opaque);
                 for (size_t j = 0; j < sizeof s->title && s->title[j]; j++)
                     SCENE_VALUE((unsigned char)s->title[j]);
+                for (size_t j = 0; j < sizeof s->app_id && s->app_id[j]; j++)
+                    SCENE_VALUE((unsigned char)s->app_id[j]);
             }
         }
     }
@@ -3750,6 +3764,15 @@ int wayland_toplevel_count(void) {
     int n = 0;
     while (wl_nth_toplevel(n, NULL)) n++;
     return n;
+}
+
+bool wayland_toplevel_app_id(int idx, char *id, int size) {
+    wl_surface_t *s = wl_nth_toplevel(idx, NULL);
+    if (!s || !id || size < 1) return false;
+    int n=0;
+    while (n<size-1 && s->app_id[n]) n++;
+    memcpy(id,s->app_id,(size_t)n); id[n]=0;
+    return true;
 }
 
 /* Fill title (ASCII, app-name only handled taskbar-side) + focused flag for the

@@ -1347,7 +1347,10 @@ void gui_on_tick(void) {
         }
     }
 
-    /* (Built-in window buttons are now favorites — handled by favbar hover above.) */
+    {
+        int hover = g_launcher_open ? -1 : taskbar_task_hit(mx,my);
+        if (hover != g_taskbtn_hover) { g_taskbtn_hover=hover; full_redraw(); }
+    }
 
     /* ── Tray icon hover tooltips (battery/cpu/net/mem/vol/clock) ── */
     {
@@ -3311,16 +3314,13 @@ void gui_on_tick(void) {
                 return;
             }
 
-            uint64_t tbw = taskbtn_w();
-
             /* ── IPC window taskbar buttons (after the favorites strip) ── */
             __attribute__((weak)) int  ipc_window_count(void);
             __attribute__((weak)) void ipc_window_focus_slot(int slot);
             if (ipc_window_count && ipc_window_focus_slot) {
                 int nipc = ipc_window_count();
                 for (int wi = 0; wi < nipc && wi < 8; wi++) {
-                    uint64_t bx = taskbtn_start_x() + (uint64_t)wi * (tbw + TASKBTN_GAP);
-                    if (mx >= (int32_t)bx && mx < (int32_t)(bx + tbw)) {
+                    if (taskbar_task_hit(mx,my) == wi) {
                         ipc_window_focus_slot(wi);
                         full_redraw();
                         break;
@@ -3338,8 +3338,7 @@ void gui_on_tick(void) {
                     int nipc2 = (ipc_window_count) ? ipc_window_count() : 0;
                     int base = (nipc2 < 8 ? nipc2 : 8);
                     for (int wi = 0; wi < nwl && base + wi < 12; wi++) {
-                        uint64_t bx = taskbtn_start_x() + (uint64_t)(base + wi) * (tbw + TASKBTN_GAP);
-                        if (mx >= (int32_t)bx && mx < (int32_t)(bx + tbw)) {
+                        if (taskbar_task_hit(mx,my) == base+wi) {
                             wayland_toplevel_activate(wi);   /* raise + focus that window */
                             full_redraw();
                             break;
@@ -3432,11 +3431,9 @@ void gui_on_tick(void) {
         extern bool wayland_close_active(void);
         __attribute__((weak)) int ipc_window_count(void);
         if (wayland_browser_present()) {
-            uint64_t tbw2 = taskbtn_w();
             int nipc3 = (ipc_window_count) ? ipc_window_count() : 0;
             int bslot2 = (nipc3 < 8 ? nipc3 : 8);
-            uint64_t bx2 = taskbtn_start_x() + (uint64_t)bslot2 * (tbw2 + TASKBTN_GAP);
-            if (mx >= (int32_t)bx2 && mx < (int32_t)(bx2 + tbw2)) {
+            if (taskbar_task_hit(mx,my) == bslot2) {
                 wayland_close_active();
                 gui_toast("Closing app...", 0x00e08060u);
             }

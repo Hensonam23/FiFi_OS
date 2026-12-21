@@ -736,6 +736,10 @@ void     taskbar_draw_tray(void);
 uint64_t logo_eff_w(void);
 uint64_t taskbtn_start_x(void);
 uint64_t taskbtn_w(void);
+int      taskbar_running_count(void);
+bool     taskbar_task_rect(int slot, uint64_t *x, uint64_t *y, uint64_t *w, uint64_t *h);
+int      taskbar_task_hit(int32_t x, int32_t y);
+void     taskbar_window_tooltip(void);
 
 /* ── Forward declarations: gui_widgets.c ────────────────────────────── */
 void     ctx_draw(void);
