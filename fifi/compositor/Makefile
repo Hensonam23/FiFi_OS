@@ -29,6 +29,7 @@ SRCS := \
     ../platform/linux/pty.c \
     ../platform/linux/vfs_posix.c \
     ../platform/linux/drm.c \
+    ../platform/linux/gpu.c \
     ../platform/linux/audio.c \
     ../platform/linux/ipc.c \
     ../platform/linux/wayland.c \
@@ -49,7 +50,7 @@ SRCS := \
 
 OBJS := $(patsubst %.c,$(BUILD)/comp/%.o,$(notdir $(SRCS)))
 
-$(OBJS): ../shared/theme.h ../shared/system_profile.h
+$(OBJS): ../shared/theme.h ../shared/system_profile.h ../platform/linux/include/gpu.h
 
 .PHONY: all clean
 
@@ -76,6 +77,9 @@ $(BUILD)/comp/pty.o: ../platform/linux/pty.c | $(BUILD)/comp
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/comp/drm.o: ../platform/linux/drm.c | $(BUILD)/comp
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/comp/gpu.o: ../platform/linux/gpu.c ../platform/linux/include/gpu.h | $(BUILD)/comp
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/comp/audio.o: ../platform/linux/audio.c | $(BUILD)/comp
@@ -133,7 +137,7 @@ $(BUILD)/comp/console.o: ../../kernel/src/console.c | $(BUILD)/comp
 
 $(BUILD)/$(OUT): $(OBJS)
 	@test -n "$(LIBINPUT_LIBS)" || { echo "libinput development files are required" >&2; exit 1; }
-	$(CC) $(OBJS) -o $@ $(LIBINPUT_LIBS) -lm -lpthread
+	$(CC) $(OBJS) -o $@ $(LIBINPUT_LIBS) -lm -lpthread -ldl
 	@echo "[compositor] Built: $@ (libinput)"
 
 clean:

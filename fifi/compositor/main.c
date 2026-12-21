@@ -23,6 +23,7 @@
 #include "mouse.h"
 #include "xwm.h"     /* rootless-XWayland window manager */
 #include "event_handoff.h"
+#include "gpu.h"
 #include "../shared/system_profile.h"
 
 /* Linux platform functions */
@@ -44,6 +45,8 @@ void pmm_init(struct limine_memmap_response *mm, uint64_t hhdm);
 /* DRM/KMS backend (drm.c) — try first, fall back to /dev/fb0 */
 struct limine_framebuffer *drm_open(void);
 void drm_flush(void);
+int drm_fd(void);
+bool drm_present_fb(uint32_t fb_id);
 uint32_t *drm_draw_buffer(void);
 void drm_sync_draw_buffer(const uint32_t *canonical, uint64_t pitch32,
                           uint32_t y0, uint32_t y1);
@@ -191,7 +194,7 @@ int system_profile_active(void)      { return (int)g_system_profile; }
 bool gaming_mode_active(void)        { return g_system_profile == FIFI_PROFILE_PLAY; }
 uint32_t compositor_fps(void)        { return g_fps_current; }
 bool compositor_locked(void)         { return g_locked; }
-void compositor_lock(void)           { wake_display(); g_locked = true; g_lock_buf_len = 0; g_lock_bad = false; }
+void compositor_lock(void)           { wake_display(); g_locked = true; g_lock_buf_len = 0; g_lock_bad = false; g_lock_pin_dirty = true; }
 void compositor_unlock(void)         { g_locked = false; g_lock_buf_len = 0; g_lock_bad = false; }
 void compositor_set_lock_timeout(int s) { g_lock_timeout_s = s; }
 static bool write_profile_knob(const char *path, const char *value) {
@@ -374,17 +377,25 @@ static int fb_open(void) {
 
 /* ── Screenshot ──────────────────────────────────────────────────────────── */
 
-static void take_screenshot(void) {
+static volatile sig_atomic_t g_want_shot = 0;
+static void take_screenshot(void) { g_want_shot = 1; }
+static void save_screenshot(bool accelerated) {
     static int s_idx = 0;
     mkdir("/fifi-data/screenshots", 0755);
     char path[64];
     snprintf(path, sizeof(path), "/fifi-data/screenshots/shot%03d.png", ++s_idx);
     uint32_t w = g_lmfb.width, h = g_lmfb.height;
     uint32_t pitch32 = g_lmfb.pitch / 4;
-    const uint32_t *fb = (const uint32_t *)g_lmfb.address;
+    const uint32_t *fb = console_backbuf_ptr();
+    if (!fb) fb = (const uint32_t *)g_lmfb.address;
     unsigned char *rgba = malloc((size_t)w * h * 4u);
     if (!rgba) return;
-    for (uint32_t y = 0; y < h; y++)
+    if (accelerated && !gpu_read_rgba(rgba)) {
+        fprintf(stderr, "[screenshot] GPU readback failed\n");
+        free(rgba);
+        return;
+    }
+    if (!accelerated) for (uint32_t y = 0; y < h; y++)
         for (uint32_t x = 0; x < w; x++) {
             uint32_t px = fb[y * pitch32 + x];
             unsigned char *d = rgba + ((size_t)y * w + x) * 4u;
@@ -411,8 +422,7 @@ static void take_screenshot(void) {
     free(png);
 }
 
-/* DEV: kill -USR1 <pid> requests a screenshot (handled in the event loop). */
-static volatile sig_atomic_t g_want_shot = 0;
+/* DEV: kill -USR1 <pid> requests a screenshot on the render thread. */
 static void shot_sig_handler(int sig) { (void)sig; g_want_shot = 1; }
 
 /* ── Pointer thread ──────────────────────────────────────────────────────── */
@@ -475,8 +485,14 @@ static void *render_thread_fn(void *arg)
     clock_gettime(CLOCK_MONOTONIC, &fps_ts);
     uint32_t fps_frames = 0;
     struct timespec last_render = {0};
+    bool was_blanked = false;
+    bool gpu_background_valid = false;
 
     pthread_mutex_lock(&g_mx);
+    if (g_using_drm && drm_cursor_enabled() &&
+        console_backbuf_pitch32() == g_lmfb.width)
+        if (gpu_init(drm_fd(), (int)g_lmfb.width, (int)g_lmfb.height))
+            console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
     while (!g_quit) {
         /*
          * Rate-limit to ~60 fps in normal mode, ~250 fps in gaming mode.
@@ -517,24 +533,46 @@ static void *render_thread_fn(void *arg)
 
         bool do_flush = false;
         bool flipped = false;
+        uint32_t gpu_fb = 0;
         uint32_t flip_y0 = 0u, flip_y1 = 0u;
 
         if (!g_blanked) {
+            was_blanked = false;
             gui_on_tick();
             static bool s_wl_prev = false, s_overlay_active = false;
             bool wl_now = wayland_any_mapped();
             bool wl_changed = wayland_scene_changed();
+            if (gpu_active() && !drm_cursor_enabled()) gpu_disable();
+            bool software_recovery = gpu_background_valid && !gpu_active();
+            if (software_recovery) {
+                gpu_background_valid = false;
+                console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
+            }
             /* Retain the completed frame while its scene is unchanged. GUI
              * ticks still service input, clocks, and animations; IPC windows
              * keep their existing continuous path until they track damage. */
-            bool repaint = console_has_dirty() || wl_changed ||
+            bool gui_changed = console_has_dirty();
+            bool repaint = gui_changed || wl_changed || g_want_shot ||
                            ipc_window_count() > 0 || s_overlay_active;
-            if (repaint) {
+            bool gpu_frame = gpu_active() && repaint && !g_locked;
+            if (gpu_frame) {
+                console_gpu_layer(true);
+                gpu_begin();
+            }
+            if (repaint && !g_locked) {
                 /* Repaint underneath changed Wayland surfaces before blending
                  * so transparent margins never accumulate or leave old pixels. */
                 extern void full_redraw(void);
-                if (wl_now || s_wl_prev) full_redraw();
-                ipc_blit_all();
+                bool update_background = !gpu_background_valid || gui_changed ||
+                                         ipc_window_count() > 0;
+                if (!gpu_frame || update_background) {
+                    if (wl_now || s_wl_prev || gpu_frame || software_recovery) full_redraw();
+                    ipc_blit_all();
+                }
+                if (gpu_frame) {
+                    console_gpu_background(update_background);
+                    gpu_background_valid = true;
+                }
                 wayland_blit_surfaces();
                 /* Keep focused IPC windows above the Wayland layer and panels
                  * above application content, matching cross-layer hit testing. */
@@ -543,8 +581,11 @@ static void *render_thread_fn(void *arg)
                     extern void draw_status_bar(void);
                     extern void taskbar_draw(void);
                     ipc_overdraw_top();
+                    if (gpu_frame) console_gpu_flush_layer();
                     draw_status_bar();
+                    if (gpu_frame) console_gpu_flush_layer();
                     taskbar_draw();
+                    if (gpu_frame) console_gpu_flush_layer();
                 }
             }
 
@@ -563,19 +604,28 @@ static void *render_thread_fn(void *arg)
                 console_mark_dirty_rows(ey0, ey0 + CUR_H);
             }
 
-            ipc_draw_overlays();
-            ipc_draw_resize_handles();
-            ipc_draw_drag_overlay();
-            s_overlay_active = ipc_notify_draw();
-            gui_overdraw_top();           /* render built-in windows (Settings/Files/Viewer) above IPC */
-            gui_draw_popups();
+            if (!g_locked && (repaint || !gpu_active())) {
+                ipc_draw_overlays();
+                ipc_draw_resize_handles();
+                ipc_draw_drag_overlay();
+                s_overlay_active = ipc_notify_draw();
+                gui_overdraw_top();
+                gui_draw_popups();
+            }
 
             /* A recomposed Wayland scene replaces the whole backbuffer. Include
              * vacated rows after moves, minimize, or the final window's close. */
-            if (repaint && (wl_now || s_wl_prev))
+            if (repaint && !g_locked && !gpu_frame && (wl_now || s_wl_prev))
                 console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
             s_wl_prev = wl_now;
-            flipped = console_flip_if_dirty();
+            if (gpu_frame) console_gpu_flush_layer();
+            if (g_want_shot) { g_want_shot = 0; save_screenshot(gpu_frame); }
+            if (gpu_frame) {
+                gpu_fb = gpu_finish();
+                console_gpu_layer(false);
+                if (!gpu_fb) console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
+            }
+            flipped = !gpu_frame && console_flip_if_dirty();
             if (flipped && g_using_drm)
                 (void)console_last_flip_rows(&flip_y0, &flip_y1);
             if (!hw_cursor && !pointer_locked &&
@@ -585,10 +635,15 @@ static void *render_thread_fn(void *arg)
             s_last_cx = cx; s_last_cy = cy;
             s_pointer_locked = pointer_locked;
 
-            do_flush = (flipped || (!hw_cursor && !pointer_locked &&
+            do_flush = (gpu_fb || flipped || (!hw_cursor && !pointer_locked &&
                                     (cursor_moved || lock_changed))) &&
                        g_using_drm;
         } else {
+            if (!was_blanked) {
+                if (g_using_drm) drm_blank_display();
+                else if (g_fb_mem) memset(g_fb_mem, 0, g_fb_size);
+                was_blanked = true;
+            }
             /* Keep state ticking even when blanked (clock, animations). */
             gui_on_tick();
         }
@@ -601,7 +656,7 @@ static void *render_thread_fn(void *arg)
         }
 
         /* FPS counter: updated here since render thread owns the frame clock. */
-        fps_frames++;
+        fps_frames += (do_flush || flipped) ? 1u : 0u;
         {
             struct timespec fps_now;
             clock_gettime(CLOCK_MONOTONIC, &fps_now);
@@ -617,8 +672,14 @@ static void *render_thread_fn(void *arg)
         /* Release the mutex while flushing so the event thread can do I/O. */
         if (do_flush) {
             pthread_mutex_unlock(&g_mx);
-            drm_flush();
+            bool presented = true;
+            if (gpu_fb) presented = drm_present_fb(gpu_fb);
+            else drm_flush();
             pthread_mutex_lock(&g_mx);
+            if (gpu_fb) {
+                gpu_presented(presented);
+                if (!presented) console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
+            }
             if (flipped) {
                 uint32_t *draw = drm_draw_buffer();
                 uint64_t pitch32 = console_backbuf_pitch32();
@@ -830,8 +891,6 @@ int main(void) {
             s_xwm_probe = 0;
             xwm_init();
         }
-
-        if (g_want_shot) { g_want_shot = 0; take_screenshot(); }
 
         /* ── PTY output → console backbuf ──────────────────────────────── */
         pty_poll_output();
@@ -1108,8 +1167,6 @@ int main(void) {
                                     .inhibit_display_blanking;
             if (!g_blanked && !inhibit_blanking && idle_s >= BLANK_TIMEOUT_S) {
                 g_blanked = true;
-                if (g_using_drm) drm_blank_display();
-                else if (g_fb_mem) memset(g_fb_mem, 0, g_fb_size);
                 fprintf(stderr, "[compositor] display blanked (idle %lds)\n", idle_s);
             }
         }

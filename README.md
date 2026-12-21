@@ -95,7 +95,7 @@ Recent work:
 - **Fullscreen X11 games.** SDL and Unity games that use override-redirect fullscreen windows now keep XWayland visible instead of running behind the desktop.
 - **Hybrid NVIDIA gaming.** FiFi builds NVIDIA's open modules against its exact kernel, bundles matching 64-bit and 32-bit GL/Vulkan userspace, and leaves Intel in charge of the desktop. The Play profile sends Steam games to the discrete GPU while other profiles allow the RTX GPU to runtime-suspend.
 - **LibreOffice window controls.** Native Wayland LibreOffice now gets the server-drawn frame it requests, with working minimize, maximize/restore, and close. Decoration negotiation preserves the selected window size and keeps the titlebar clear of the top panel. Minimizing one document leaves other windows visible; its taskbar button restores it. Close preserves LibreOffice's unsaved-document prompt. LibreWolf keeps its own controls and Steam keeps its own chrome.
-- **Idle desktop rendering.** Unchanged Wayland windows retain the completed frame instead of repainting the wallpaper and blending every window on each tick. Pixel commits, window geometry, focus, titlebars, stacking, and GUI updates still trigger composition. A static browser page on the laptop reduced compositor CPU use from roughly 50% to 3% of one core. GPU composition and direct scanout remain future work; this improvement removes redundant software rendering first.
+- **Desktop GPU composition.** EGL/GBM now blends Wayland windows on the display GPU and presents GPU buffers through vblank-synchronized KMS flips. Textures and the desktop background remain cached between updates; software chrome stays in the correct stacking order. The Intel-driven laptop reduced compositor CPU use from 42.4% to 21.9% of one core in a repeatable 2400x1400, 60 Hz animated-window test. Unchanged scenes still retain their completed frame. Machines without suitable acceleration keep the software renderer. Client dmabuf copies and fullscreen direct scanout remain to be removed; this is not a game-FPS measurement. See [graphics validation](docs/GRAPHICS_VALIDATION.md).
 - **Update from the terminal.** Plain `update` now applies an in-place OS update from the selected stable or test channel. `fifi update` remains the check-only command and `fifi upgrade` applies app and OS updates together. An `xdg-open` shim lets apps open links in the browser (this also fixed LibreOffice's Download button).
 - **One managed browser copy.** Browser Setup and App Store now share the same LibreWolf/Firefox installation and verified update metadata; older Browser Setup copies migrate automatically, and LibreWolf updates come from its current Codeberg releases.
 - **Desktop visuals.** A smooth, seam-free aurora wallpaper plus six more presets, and 2K/4K image backgrounds with fit modes. Desktop icons open on double-click. The Files window re-renders crisply when resized.
@@ -375,7 +375,8 @@ Phases 1 through 6 put the project at **Beta 1.0**. The phases below are what re
 - [ ] Gaming presentation rework
   - [x] Double-buffer KMS scanout and present frames with vblank-synchronized page flips
   - [x] Avoid recomposing unchanged Wayland scenes and measure idle CPU use on the laptop
-  - [ ] Add GPU composition and direct scanout instead of CPU-only software compositing
+  - [x] Compose Wayland windows on the display GPU with cached textures and GPU-backed KMS scanout
+  - [ ] Import client GPU buffers without CPU copies and add fullscreen direct scanout
 - [x] Pointer-constraints and relative-pointer protocols (required for FPS mouselook)
 - [ ] Ship Desktop/Laptop v1.0, the first real release (checklist below)
 

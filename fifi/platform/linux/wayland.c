@@ -40,6 +40,7 @@
 #include <linux/dma-buf.h>   /* DMA_BUF_IOCTL_SYNC around dmabuf CPU reads */
 
 #include "xwm.h"   /* rootless-XWayland window manager (X11-side; see xwm.c) */
+#include "gpu.h"
 
 extern void mouse_warp(int32_t x, int32_t y);
 extern void mouse_get_state(int32_t *x, int32_t *y, bool *lbtn, bool *rbtn);
@@ -4363,7 +4364,11 @@ static void blit_one_surface(int ci, wl_surface_t *s) {
                                          uint64_t w, uint64_t h);
     extern void console_paste_rect(const uint32_t *src, uint64_t dx, uint64_t dy,
                                    uint64_t w, uint64_t h);
-    if (s->force_opaque) {
+    if (gpu_active()) {
+        console_gpu_flush_layer();
+        gpu_draw_pixels((uintptr_t)s, s->content_serial, s->own_pix,
+                         s->own_w, s->own_h, bx, by, s->force_opaque);
+    } else if (s->force_opaque) {
         /* X11 (XWayland) surface: alpha is garbage, so a plain opaque copy —
          * blending it would make the whole X screen see-through. */
         console_paste_rect(s->own_pix, (uint64_t)bx, (uint64_t)by,

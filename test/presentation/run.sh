@@ -16,6 +16,13 @@ common=(-std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE
 gcc "${common[@]}" $drm_cflags -c "$ROOT/fifi/platform/linux/drm.c" \
     -o "$TMP/drm.o"
 gcc "${common[@]}" -c "$ROOT/kernel/src/console.c" -o "$TMP/console.o"
+gcc "${common[@]}" -c "$ROOT/fifi/platform/linux/gpu.c" -o "$TMP/gpu.o"
+gcc "${common[@]}" -ffunction-sections -fdata-sections \
+    "$ROOT/test/presentation/alpha_layer.c" -Wl,--gc-sections -o "$TMP/alpha-layer"
+"$TMP/alpha-layer"
+gcc "${common[@]}" "$ROOT/test/presentation/gpu_pixels.c" \
+    "$ROOT/fifi/platform/linux/gpu.c" -ldl -o "$TMP/gpu-pixels"
+"$TMP/gpu-pixels"
 gcc "${common[@]}" -c "$ROOT/fifi/platform/linux/font_ttf.c" -o "$TMP/font.o"
 gcc "${common[@]}" -DFIFI_OS_VERSION_STR='"Vtest"' \
     -Wno-unused-parameter -Wno-misleading-indentation \

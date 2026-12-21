@@ -407,8 +407,8 @@ void launcher_draw(void) {
      * once per open (on the first draw, before anything is painted here), then
      * restore that backdrop and blend a translucent panel over it each draw. */
     if (g_theme.fx_glass) {
-        if (!g_launcher_bg || g_lbg_w != w || g_lbg_h != ph ||
-            g_lbg_x != lx || g_lbg_y != ly) {
+        if (!console_is_gpu_layer() && (!g_launcher_bg || g_lbg_w != w || g_lbg_h != ph ||
+            g_lbg_x != lx || g_lbg_y != ly)) {
             if (g_launcher_bg) { kfree(g_launcher_bg); g_launcher_bg = 0; }
             g_launcher_bg = kmalloc(w * ph * 4u);
             if (g_launcher_bg) {
@@ -416,7 +416,8 @@ void launcher_draw(void) {
                 g_lbg_x = lx; g_lbg_y = ly; g_lbg_w = w; g_lbg_h = ph;
             }
         }
-        if (g_launcher_bg) console_paste_rect(g_launcher_bg, lx, ly, w, ph);
+        if (g_launcher_bg && !console_is_gpu_layer())
+            console_paste_rect(g_launcher_bg, lx, ly, w, ph);
         console_blend_rect(lx, ly, w, ph, 0x0016223au, 206u);   /* frosted panel */
         console_blend_rect(lx, ly + 1u, w, 1u, 0x00ffffffu, 22u); /* top sheen */
     } else {
@@ -529,6 +530,11 @@ void menu_glass_invalidate(void) {
 static void menu_glass_bg(uint64_t x, uint64_t y, uint64_t w, uint64_t h,
                           uint32_t opaque_top, uint32_t opaque_bot) {
     if (!g_theme.fx_glass) { console_fill_vgrad(x, y, w, h, opaque_top, opaque_bot); return; }
+    if (console_is_gpu_layer()) {
+        console_blend_rect(x, y, w, h, 0x00141d30u, 202u);
+        console_blend_rect(x, y + 1u, w, 1u, 0x00ffffffu, 26u);
+        return;
+    }
     if (!g_menu_bg || g_mbg_w != w || g_mbg_h != h || g_mbg_x != x || g_mbg_y != y) {
         if (g_menu_bg) { kfree(g_menu_bg); g_menu_bg = 0; }
         g_menu_bg = (uint32_t *)kmalloc(w * h * 4u);

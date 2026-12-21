@@ -62,6 +62,7 @@ bool      console_last_flip_rows(uint32_t *y0, uint32_t *y1);
 /* Pixel capture/paste for shadow-buffer drag.  buf must be w*h uint32_t's. */
 bool console_capture_rect(uint32_t *buf, uint64_t x, uint64_t y, uint64_t w, uint64_t h);
 void console_paste_rect(const uint32_t *buf, uint64_t x, uint64_t y, uint64_t w, uint64_t h);
+bool console_is_gpu_layer(void);
 void console_blit_scaled(const uint32_t *src, uint64_t sw, uint64_t sh,
                          uint64_t dx, uint64_t dy, uint64_t dw, uint64_t dh);
 /* Scale-blit a source sub-rect into a dest rect (clamped), for wallpaper fit modes. */

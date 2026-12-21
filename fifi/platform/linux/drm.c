@@ -385,16 +385,14 @@ fail:
 /* Present the completed hidden buffer on vertical blank. The render thread
  * calls this outside the compositor mutex so input remains responsive while
  * KMS owns the frame boundary. */
-void drm_flush(void) {
-    if (g_fd < 0 || !g_scanout[g_draw_index].fb_id) return;
-    dirty_scanout(&g_scanout[g_draw_index]);
-
+bool drm_present_fb(uint32_t fb_id) {
+    if (g_fd < 0 || !fb_id) return false;
     bool presented = false;
     if (g_page_flip_supported) {
         uint64_t sequence = ++g_flip_sequence;
         struct drm_mode_crtc_page_flip flip = {
             .crtc_id = g_crtc_id,
-            .fb_id = g_scanout[g_draw_index].fb_id,
+            .fb_id = fb_id,
             .flags = DRM_MODE_PAGE_FLIP_EVENT,
             .user_data = sequence,
         };
@@ -412,17 +410,24 @@ void drm_flush(void) {
     if (!presented) {
         struct drm_mode_crtc set = {0};
         set.crtc_id = g_crtc_id;
-        set.fb_id = g_scanout[g_draw_index].fb_id;
+        set.fb_id = fb_id;
         set.set_connectors_ptr = (uint64_t)(uintptr_t)&g_connector_id;
         set.count_connectors = 1;
         set.mode = g_mode;
         set.mode_valid = 1;
         if (drm_do_ioctl(g_fd, DRM_IOCTL_MODE_SETCRTC, &set) < 0) {
             fprintf(stderr, "[drm] fallback SETCRTC failed errno=%d\n", errno);
-            return;
+            return false;
         }
     }
 
+    return true;
+}
+
+void drm_flush(void) {
+    if (g_fd < 0 || !g_scanout[g_draw_index].fb_id) return;
+    dirty_scanout(&g_scanout[g_draw_index]);
+    if (!drm_present_fb(g_scanout[g_draw_index].fb_id)) return;
     g_front_index = g_draw_index;
     g_draw_index = 1u - g_front_index;
     dirty_scanout(&g_scanout[g_front_index]);
@@ -493,6 +498,13 @@ void drm_blank_display(void) {
         memset(g_scanout[i].map, 0, g_scanout[i].map_size);
         dirty_scanout(&g_scanout[i]);
     }
+    /* The visible framebuffer may belong to the EGL swapchain. Attach a black
+     * software buffer rather than merely clearing two hidden dumb buffers. */
+    struct drm_mode_crtc set = { .crtc_id = g_crtc_id,
+        .fb_id = g_scanout[g_front_index].fb_id,
+        .set_connectors_ptr = (uint64_t)(uintptr_t)&g_connector_id,
+        .count_connectors = 1, .mode = g_mode, .mode_valid = 1 };
+    drm_do_ioctl(g_fd, DRM_IOCTL_MODE_SETCRTC, &set);
 }
 
 void drm_close(void) {

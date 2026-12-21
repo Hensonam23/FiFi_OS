@@ -1325,6 +1325,7 @@ fi
 # /usr/lib/dri, /usr/share/vulkan/icd.d, /usr/share/glvnd/egl_vendor.d.
 mkdir -p "$STAGE/usr/lib/dri" "$STAGE/usr/share/vulkan/icd.d" "$STAGE/usr/share/glvnd/egl_vendor.d"
 MESA_SEEDS="/usr/lib/libGLX_mesa.so.0 /usr/lib/libEGL_mesa.so.0 /usr/lib/libgbm.so.1 \
+    /usr/lib/libEGL.so.1 /usr/lib/libGLESv2.so.2 /usr/lib/libGLdispatch.so.0 \
     /usr/lib/libvulkan.so.1 /usr/lib/libvulkan_intel.so"
 for d in /usr/lib/dri/*_dri.so /usr/lib/dri/libdril_dri.so /usr/lib/libgallium*.so; do
     [ -e "$d" ] && MESA_SEEDS="$MESA_SEEDS $d"

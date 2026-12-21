@@ -4,10 +4,19 @@
 #ifdef __linux__
 #include <string.h>
 #include "font_ttf.h"    /* scalable AA glyphs (Linux compositor only) */
+#include "gpu.h"
 #endif
 #include "console.h"
 #include "vfs.h"
 #include "pmm.h"
+
+/* Software chrome becomes a premultiplied alpha layer while EGL composes the
+ * scene. Normal software/bare-metal rendering retains its original pixels. */
+static bool g_gpu_layer;
+bool console_is_gpu_layer(void) { return g_gpu_layer; }
+static inline uint32_t cons_opaque(uint32_t c) {
+    return g_gpu_layer ? c | 0xff000000u : c;
+}
 
 #ifdef __linux__
 /* CP437 → Unicode. The console addresses glyphs by byte (PSF glyph index ==
@@ -35,13 +44,14 @@ static const uint16_t g_cp437_uni[256] = {
 /* Alpha-blend fg over bg by 8-bit coverage a. */
 static inline uint32_t cons_blend(uint32_t bg, uint32_t fg, uint8_t a) {
     if (a == 0)   return bg;
-    if (a == 255) return fg;
+    if (a == 255) return cons_opaque(fg);
     uint32_t br = (bg >> 16) & 0xff, bgc = (bg >> 8) & 0xff, bb = bg & 0xff;
     uint32_t fr = (fg >> 16) & 0xff, fgc = (fg >> 8) & 0xff, fb = fg & 0xff;
     uint32_t r = (fr * a + br * (255u - a) + 127u) / 255u;
     uint32_t g = (fgc * a + bgc * (255u - a) + 127u) / 255u;
     uint32_t b = (fb * a + bb * (255u - a) + 127u) / 255u;
-    return (r << 16) | (g << 8) | b;
+    uint32_t alpha = g_gpu_layer ? (a + ((bg >> 24) * (255u-a) + 127u) / 255u) << 24 : 0;
+    return alpha | (r << 16) | (g << 8) | b;
 }
 #endif  /* __linux__ */
 
@@ -720,7 +730,7 @@ static void render_char(uint64_t cell_x, uint64_t cell_y, unsigned char uc) {
                 uint8_t b = scan[x >> 3];
                 uint32_t bit = g_fmsb ? ((b >> (7u - (x & 7u))) & 1u)
                                       : ((b >>        (x & 7u) ) & 1u);
-                row[x] = bit ? con.fg : con.bg;
+                row[x] = cons_opaque(bit ? con.fg : con.bg);
             }
         }
     } else {
@@ -741,6 +751,7 @@ static void fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t c
     if (x >= con.w || y >= con.h || w == 0 || h == 0) return;
     if (x + w > con.w) w = con.w - x;
     if (y + h > con.h) h = con.h - y;
+    c = cons_opaque(c);
     if (g_back) {
         g_dirty = true;
         if ((uint32_t)y < g_dirty_y0) g_dirty_y0 = (uint32_t)y;
@@ -926,7 +937,8 @@ void console_blend_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h,
             uint32_t r = (sr + ((d >> 16) & 0xffu) * ia) >> 8;
             uint32_t g = (sg + ((d >>  8) & 0xffu) * ia) >> 8;
             uint32_t b = (sb + ( d        & 0xffu) * ia) >> 8;
-            row[xx] = (r << 16) | (g << 8) | b;
+            uint32_t out_a = g_gpu_layer ? (a + ((d >> 24) * ia + 127u) / 255u) << 24 : 0;
+            row[xx] = out_a | (r << 16) | (g << 8) | b;
         }
     }
 }
@@ -967,7 +979,7 @@ void console_render_glyph(uint64_t px, uint64_t py, unsigned char ch, uint32_t f
                 uint8_t b = scan[x >> 3];
                 uint32_t bit = g_fmsb ? ((b >> (7u - (x & 7u))) & 1u)
                                       : ((b >>        (x & 7u) ) & 1u);
-                row[x] = bit ? fg : bg;
+                row[x] = cons_opaque(bit ? fg : bg);
             }
         }
     } else {
@@ -1009,7 +1021,7 @@ void console_render_glyph_fg(uint64_t px, uint64_t py, unsigned char ch, uint32_
             for (uint32_t x = 0; x < g_fw; x++) {
                 uint8_t b = scan[x >> 3];
                 uint32_t bit = g_fmsb ? ((b >> (7u - (x & 7u))) & 1u) : ((b >> (x & 7u)) & 1u);
-                if (bit) row[x] = fg;
+                if (bit) row[x] = cons_opaque(fg);
             }
         } else {
             volatile uint32_t *row = con.pix + (py + y) * con.pitch32 + px;
@@ -1118,7 +1130,7 @@ void console_render_glyph_scaled(uint64_t px, uint64_t py, unsigned char ch,
             uint8_t b = scan[col >> 3];
             uint32_t bit = g_fmsb ? ((b >> (7u - (col & 7u))) & 1u)
                                   : ((b >>        (col & 7u) ) & 1u);
-            uint32_t color = bit ? fg : bg;
+            uint32_t color = cons_opaque(bit ? fg : bg);
             for (uint64_t dy = 0; dy < scale; dy++) {
                 for (uint64_t dx = 0; dx < scale; dx++) {
                     uint64_t ppx = px + col * scale + dx;
@@ -1493,7 +1505,7 @@ uint64_t console_render_psf_string(const char *path, const char *s,
                 if (!bit) continue;
                 uint64_t ppx = x + ox;
                 if (ppx >= con.w) continue;
-                if (back) back[ppy * con.pitch32 + ppx] = fg;
+                if (back) back[ppy * con.pitch32 + ppx] = cons_opaque(fg);
                 else      con.pix[ppy * con.pitch32 + ppx] = fg;
             }
         }
@@ -1715,6 +1727,26 @@ void console_mark_dirty_rows(uint32_t y0, uint32_t y1) {
 uint32_t *console_backbuf_ptr(void)     { return g_back; }
 bool console_has_dirty(void)           { return g_dirty; }
 uint64_t  console_backbuf_pitch32(void) { return g_back ? con.pitch32 : 0; }
+#ifdef __linux__
+void console_gpu_layer(bool enabled) { g_gpu_layer = enabled; }
+void console_gpu_background(bool update) {
+    gpu_draw_background(g_back, update);
+    if (update) memset(g_back, 0, (size_t)con.pitch32 * con.h * sizeof(uint32_t));
+    g_dirty = false; g_dirty_y0 = UINT32_MAX; g_dirty_y1 = 0;
+}
+void console_gpu_flush_layer(void) {
+    if (!g_back || !g_dirty) return;
+    uint32_t y0 = g_dirty_y0, y1 = g_dirty_y1;
+    if (y0 > con.h) y0 = con.h;
+    if (y1 > con.h) y1 = con.h;
+    if (y0 < y1) {
+        gpu_draw_layer(g_back, (int)con.pitch32, (int)y0, (int)y1);
+        memset(g_back + (uint64_t)y0 * con.pitch32, 0,
+               (size_t)(y1-y0) * con.pitch32 * sizeof(uint32_t));
+    }
+    g_dirty = false; g_dirty_y0 = UINT32_MAX; g_dirty_y1 = 0;
+}
+#endif
 void console_set_scanout_ptr(uint32_t *pixels) {
     if (pixels) con.pix = pixels;
 }
@@ -1777,7 +1809,7 @@ void console_paste_rect(const uint32_t *buf, uint64_t x, uint64_t y, uint64_t w,
         const uint32_t *src = buf + yy * w;
         uint32_t       *dst = g_back + (y + yy) * con.pitch32 + x;
         for (uint64_t xx = 0; xx < w && x + xx < con.w; xx++)
-            dst[xx] = src[xx];
+            dst[xx] = cons_opaque(src[xx]);
     }
 }
 
@@ -1796,7 +1828,7 @@ void console_paste_subrect(const uint32_t *src, uint64_t src_stride,
         const uint32_t *s = src + (sy + yy) * src_stride + sx;
         uint32_t       *d = g_back + (dy + yy) * con.pitch32 + dx;
         for (uint64_t xx = 0; xx < w && dx + xx < con.w; xx++)
-            d[xx] = s[xx];
+            d[xx] = cons_opaque(s[xx]);
     }
 }
 
@@ -1882,7 +1914,7 @@ void console_blit_scaled(const uint32_t *src, uint64_t sw, uint64_t sh,
         uint32_t *dst_row = g_back + (dy + y) * con.pitch32 + dx;
         for (uint64_t x = 0; x < dw && dx + x < con.w; x++) {
             uint64_t sx = x * sw / dw;
-            dst_row[x] = src_row[sx];
+            dst_row[x] = cons_opaque(src_row[sx]);
         }
     }
 }
@@ -1907,7 +1939,7 @@ void console_blit_scaled_src(const uint32_t *src, uint64_t sw, uint64_t sh,
         for (uint64_t x = 0; x < dw && dx + x < con.w; x++) {
             int64_t sx = sx0 + (int64_t)(x * scw / dw);
             if (sx < 0) sx = 0; else if (sx >= (int64_t)sw) sx = (int64_t)sw - 1;
-            dst_row[x] = src_row[(uint64_t)sx];
+            dst_row[x] = cons_opaque(src_row[(uint64_t)sx]);
         }
     }
 }
@@ -1929,13 +1961,14 @@ void console_blit_scaled_alpha(const uint32_t *src, uint64_t sw, uint64_t sh,
             uint32_t s = src_row[x * sw / dw];
             uint32_t a = s >> 24;
             if (a == 0) continue;
-            if (a >= 0xF8u) { dst_row[x] = s & 0x00ffffffu; continue; }
+            if (a >= 0xF8u) { dst_row[x] = cons_opaque(s & 0x00ffffffu); continue; }
             uint32_t ia = 255u - a;
             uint32_t d  = dst_row[x];
             uint32_t r = ((((s >> 16) & 0xffu) * a) + (((d >> 16) & 0xffu) * ia)) >> 8;
             uint32_t g = ((((s >>  8) & 0xffu) * a) + (((d >>  8) & 0xffu) * ia)) >> 8;
             uint32_t b = (((s         & 0xffu) * a) + ((d         & 0xffu) * ia)) >> 8;
-            dst_row[x] = (r << 16) | (g << 8) | b;
+            uint32_t out_a = g_gpu_layer ? (a + ((d >> 24) * ia + 127u) / 255u) << 24 : 0;
+            dst_row[x] = out_a | (r << 16) | (g << 8) | b;
         }
     }
 }

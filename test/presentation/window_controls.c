@@ -4,6 +4,13 @@
 #include <assert.h>
 #include "../../fifi/platform/linux/wayland.c"
 
+bool gpu_active(void) { return false; }
+void console_gpu_flush_layer(void) {}
+void gpu_draw_pixels(uintptr_t key, uint64_t serial, const uint32_t *pixels,
+                     int w, int h, int x, int y, bool opaque) {
+    (void)key; (void)serial; (void)pixels; (void)w; (void)h; (void)x; (void)y; (void)opaque;
+}
+
 uint64_t desk_left(void) { return 0; }
 uint64_t desk_top(void) { return 76; }
 uint64_t desk_maxtop(void) { return 0; }

@@ -918,6 +918,11 @@ void popup_glass_invalidate(void) {
 
 static void popup_glass_bg(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t opaque_bg) {
     if (!g_theme.fx_glass) { console_fill_rect(x, y, w, h, opaque_bg); return; }
+    if (console_is_gpu_layer()) {
+        console_blend_rect(x, y, w, h, 0x00121c30u, 202u);
+        console_blend_rect(x, y + 1u, w, 1u, 0x00ffffffu, 26u);
+        return;
+    }
     if (!g_popup_bg || g_pbg_w != w || g_pbg_h != h || g_pbg_x != x || g_pbg_y != y) {
         if (g_popup_bg) { kfree(g_popup_bg); g_popup_bg = 0; }
         g_popup_bg = (uint32_t *)kmalloc(w * h * 4u);

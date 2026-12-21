@@ -118,7 +118,9 @@ static void titlebar_paint(window_t *w, int slot, bool active, bool do_capture) 
     uint64_t tpy = w->y + (TITLE_H > fh ? (TITLE_H - fh) / 2u : 0u);
     bool translucent = false;
 
-    if (g_theme.fx_glass && slot >= 0 && slot < MAX_WINS) {
+    if (g_theme.fx_glass && console_is_gpu_layer()) {
+        translucent = true;
+    } else if (g_theme.fx_glass && slot >= 0 && slot < MAX_WINS) {
         if (do_capture) {
             if (!g_tb_bg[slot] || g_tb_bg_w[slot] != w->w) {
                 if (g_tb_bg[slot]) kfree(g_tb_bg[slot]);
