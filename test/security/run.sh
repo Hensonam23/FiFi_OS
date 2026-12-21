@@ -774,7 +774,16 @@ echo "[test-security] diagnostics export uses only removable verified FiFi media
 grep -Fxq 'exec /bin/fifi-admin diagnostics export' \
     "$ROOT/initramfs/root/bin/save-logs"
 DIAGNOSTICS_EXPORT="$ROOT/initramfs/root/bin/fifi-export-diagnostics"
-diagnostics_denied="$("$DIAGNOSTICS_EXPORT" 2>&1 || true)"
+if [[ "$(id -u)" = 0 ]]; then
+    # The Arch CI container runs as root. Exercise the real unprivileged path
+    # without letting this test probe or mount the runner's removable devices.
+    cp "$DIAGNOSTICS_EXPORT" "$TMP/diagnostics-denied"
+    chmod a+rx "$TMP" "$TMP/diagnostics-denied"
+    diagnostics_denied="$(setpriv --reuid=65534 --regid=65534 --clear-groups \
+        "$TMP/diagnostics-denied" 2>&1 || true)"
+else
+    diagnostics_denied="$("$DIAGNOSTICS_EXPORT" 2>&1 || true)"
+fi
 grep -Fq 'root broker required' <<<"$diagnostics_denied"
 grep -Fq '[ "$(id -u)" = 0 ] || fail "root broker required"' \
     "$DIAGNOSTICS_EXPORT"
