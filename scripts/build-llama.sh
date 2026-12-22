@@ -1,47 +1,47 @@
 #!/bin/sh
-# build-llama.sh — build the llama.cpp CPU runtime for the FiFi OS image.
-#
-# Produces build-linux/llama/llama-cli (and llama-server), which build-initramfs.sh
-# bundles so the installed local AI model actually runs. Built with GGML_NATIVE=OFF
-# so the binary is portable across x86-64 targets (it does not bake in the build
-# machine's -march=native). Run once; re-run to update llama.cpp.
-#
-# Usage: scripts/build-llama.sh
-set -e
-
+# Build a pinned llama.cpp runtime with Vulkan offload and a portable CPU path.
+# LLAMA_VULKAN=OFF builds just the CPU backend.
+set -eu
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT="$REPO_ROOT/build-linux/llama"
-SRC="${LLAMA_SRC:-/tmp/llamacpp}"
+SRC="${LLAMA_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/fifi-os/llama-src}"
+BUILD="${LLAMA_BUILD_DIR:-$REPO_ROOT/build-linux/llama-build}"
+REF="${LLAMA_REF:-71cc0a444e7dd81c600c660a3a863158bc7e2ddf}"
 REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
-
-command -v cmake >/dev/null 2>&1 || { echo "cmake is required"; exit 1; }
-command -v git   >/dev/null 2>&1 || { echo "git is required";   exit 1; }
-
+VULKAN="${LLAMA_VULKAN:-ON}"
+case "$REF" in *[!0-9a-fA-F]*|"") echo "LLAMA_REF must be a full commit hash" >&2; exit 1;; esac
+[ "${#REF}" = 40 ] || { echo "LLAMA_REF must be a full commit hash" >&2; exit 1; }
+command -v cmake >/dev/null
+command -v git >/dev/null
 if [ ! -d "$SRC/.git" ]; then
-    echo "[llama] cloning $REPO -> $SRC"
-    git clone --depth 1 "$REPO" "$SRC"
-else
-    echo "[llama] updating $SRC"; ( cd "$SRC" && git pull --ff-only || true )
+    mkdir -p "$SRC"
+    git -C "$SRC" init
+    git -C "$SRC" remote add origin "$REPO"
 fi
-
-echo "[llama] configuring (CPU, AVX2 baseline, static libs)"
-# GGML_NATIVE=OFF so we do NOT bake in the build machine's -march=native (the dev
-# box is Zen5 w/ AVX-512; the target i9-14900HX Raptor Lake has NO AVX-512, so a
-# native build would SIGILL there). Instead enable AVX2/FMA/F16C explicitly: that
-# ISA level is present on essentially every x86-64 CPU since ~2013 (Haswell/Zen1),
-# and it makes llama.cpp CPU inference ~50-100x faster than the SSE2 baseline the
-# portable build was falling back to (measured: <0.3 tok/s -> should be 10-20+).
-cmake -S "$SRC" -B "$SRC/build" \
+[ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || {
+    echo "The llama.cpp source has local changes: $SRC" >&2; exit 1;
+}
+git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null ||
+    git -C "$SRC" fetch --depth 1 origin "$REF"
+git -C "$SRC" checkout --detach "$REF"
+echo "[llama] configuring pinned runtime ($REF, Vulkan=$VULKAN)"
+# Raptor Lake has AVX2/FMA/F16C but no AVX-512. Never inherit -march=native
+# from the development PC.
+cmake -S "$SRC" -B "$BUILD" \
     -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON \
-    -DLLAMA_CURL=OFF -DBUILD_SHARED_LIBS=OFF \
-    -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_AVX512=OFF -DGGML_VULKAN="$VULKAN" \
+    -DLLAMA_OPENSSL=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release \
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON
-
-echo "[llama] building llama-cli + llama-server"
-cmake --build "$SRC/build" -j"$(nproc)" --target llama-cli llama-server
-
-mkdir -p "$OUT"
-cp "$SRC/build/bin/llama-cli"    "$OUT/llama-cli"
-cp "$SRC/build/bin/llama-server" "$OUT/llama-server" 2>/dev/null || true
-echo "[llama] done -> $OUT"
-ls -la "$OUT"
+cmake --build "$BUILD" -j"${FIFI_BUILD_JOBS:-8}" --target llama-cli llama-server
+mkdir -p "$OUT/licenses"
+cp "$BUILD/bin/llama-cli" "$OUT/llama-cli"
+cp "$BUILD/bin/llama-server" "$OUT/llama-server"
+printf 'llama.cpp=%s\nvulkan=%s\ncpu=AVX2,FMA,F16C\n' "$REF" "$VULKAN" > "$OUT/build-info"
+cp "$SRC/LICENSE" "$OUT/licenses/llama.cpp.txt"
+for dep in shaderc spirv-tools spirv-headers glslang; do
+    for license in "$BUILD/vk-shaderc/_deps/$dep-src"/LICENSE*; do
+        [ -f "$license" ] || continue
+        cp "$license" "$OUT/licenses/$dep-$(basename "$license").txt"
+    done
+done
+echo "[llama] runtime ready: $OUT"

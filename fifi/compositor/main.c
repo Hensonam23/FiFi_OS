@@ -277,6 +277,10 @@ void system_profile_set(int requested) {
     g_system_profile = (fifi_system_profile_t)requested;
     apply_system_profile(g_system_profile);
     persist_system_profile(g_system_profile);
+    /* Run as the desktop user: changing workloads may release an idle local
+     * AI model's VRAM. The helper waits for an active answer without blocking UI. */
+    extern void gui_spawn_app_with_arg(const char *, const char *);
+    gui_spawn_app_with_arg("/usr/bin/fifi-ai-serve", "--profile-changed");
     fprintf(stderr, "[compositor] %s system profile active\n",
             fifi_system_profile_policy(g_system_profile).name);
 }

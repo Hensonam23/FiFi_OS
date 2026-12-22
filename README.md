@@ -476,6 +476,20 @@ FiFi OS is built with three equal priorities: gaming performance, security, and 
 
 A local AI assistant with no cloud, no account, and no data leaving the machine. It runs a small language model (via llama.cpp) entirely on your hardware, useful for help with the terminal, writing, and security analysis. Completely optional and completely offline. Chat from the terminal with `ai` or `fifi-ai`, run the agentic mode with `fifi-agent`, or keep a resident model loaded with `fifi-ai-serve`. It is a desktop/laptop feature by design and is omitted from future mobile builds.
 
+
+The pinned llama.cpp runtime uses Vulkan when a hardware device is available,
+preferring a discrete NVIDIA GPU on hybrid laptops. It fits the installed model
+into available VRAM while reserving 768 MiB, keeps the same model and context,
+and falls back to CPU inference if GPU startup fails. Selecting Play waits for
+an active resident-server answer to finish, then releases its GPU memory;
+subsequent resident requests use the CPU until another profile is selected.
+Standalone CLI sessions keep their chosen device until they exit.
+
+On the RTX 4070 laptop, the existing Qwen2.5 14B model generated a short test
+answer at 10.7–11.7 tokens/second with the default GPU settings, compared with
+6.1 on the previous CPU runtime. This is a short generation benchmark, not a
+guarantee for every prompt. See [validation details](docs/AI_VALIDATION.md).
+
 ---
 
 ## The two versions

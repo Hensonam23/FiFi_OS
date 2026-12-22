@@ -392,7 +392,7 @@ echo "[initramfs] building fifi-aichat..."
 } || echo "[initramfs] WARNING: fifi-aichat build failed"
 
 # ── Offline AI runtime (llama.cpp) — the `ai` command / installed model runs on it ──
-# Prebuilt once by scripts/build-llama.sh into build-linux/llama/ (CPU, portable).
+# Prebuilt by scripts/build-llama.sh: Vulkan offload plus a portable CPU backend.
 # Optional: if absent the image still builds, but AI models won't run.
 LLAMA_CLI="$REPO_ROOT/build-linux/llama/llama-cli"
 if [ -x "$LLAMA_CLI" ]; then
@@ -405,6 +405,11 @@ if [ -x "$LLAMA_CLI" ]; then
         [ -f "$dest" ] || cp "$lib" "$dest" 2>/dev/null || true
     done
     echo "[initramfs] included llama-cli ($(du -h "$LLAMA_CLI" | cut -f1))"
+    if [ -d "$REPO_ROOT/build-linux/llama/licenses" ]; then
+        mkdir -p "$STAGE/usr/share/licenses/llama.cpp"
+        cp -a "$REPO_ROOT/build-linux/llama/licenses/." "$STAGE/usr/share/licenses/llama.cpp/"
+        cp "$REPO_ROOT/build-linux/llama/build-info" "$STAGE/usr/share/fifi/llama-build-info"
+    fi
     # Resident server (keeps the model warm across turns; used by fifi-agent and
     # the GUI AI chat app via fifi-ai-serve, loopback-only).
     LLAMA_SRV="$REPO_ROOT/build-linux/llama/llama-server"

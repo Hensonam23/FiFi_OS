@@ -41,6 +41,14 @@ fi
 # Use the online CPU cores, capped so the desktop stays responsive.
 THREADS=$(nproc 2>/dev/null || echo 4)
 [ "$THREADS" -gt 8 ] && THREADS=8
+. /usr/share/fifi/ai-runtime.sh
+DEVICE=$(ai_choose_device "$CLI")
+set -- --device "$DEVICE"
+if [ "$DEVICE" = none ]; then
+    set -- "$@" --gpu-layers 0 --fit off
+else
+    set -- "$@" --fit on --fit-target 768
+fi
 
 clear
 echo "FiFi AI  -  $NAME  (offline, running locally on this PC)"
@@ -48,4 +56,4 @@ echo "Type a message and press Enter.  Ctrl+C or /exit to quit."
 echo
 exec "$CLI" -m "$MODEL" -cnv \
     -sys "You are FiFi, a friendly and concise assistant running fully offline on the user's own PC. IMPORTANT: you are a text-only chat model with NO ability to run commands, install software, change settings, update the system, or access files. Never claim to have performed any such action. If asked to do something on the computer (scan hardware, change a setting, install or run something, read a file), do TWO things: (1) tell the user that for actions like that they should run the agent instead by typing 'fifi-agent' in the terminal, which can actually run commands on this PC with their confirmation; and (2) still give the step-by-step instructions they could follow manually. Only decline to act, never pretend to act." \
-    -t "$THREADS" -c 4096 --no-warmup
+    -t "$THREADS" -c 4096 --no-warmup "$@"

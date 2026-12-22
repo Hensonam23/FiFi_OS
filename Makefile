@@ -269,6 +269,10 @@ linux-profile-test:
 linux-runtime-test:
 	bash test/runtime/run.sh
 
+.PHONY: linux-ai-test
+linux-ai-test:
+	bash test/ai/run.sh
+
 linux-presentation-test:
 	bash test/presentation/run.sh
 
