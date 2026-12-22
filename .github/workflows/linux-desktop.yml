@@ -31,8 +31,14 @@ jobs:
           pacman -S --needed --noconfirm \
             bc busybox cpio dosfstools e2fsprogs efibootmgr elfutils git grub libinput \
             libdrm libglvnd mesa \
+            libpng libjpeg-turbo ffmpeg fontconfig ttf-dejavu \
+            pipewire pipewire-audio pipewire-pulse alsa-utils \
+            dbus bluez bluez-utils dropbear iproute2 iputils dhcpcd nftables \
+            xorg-xwayland xkeyboard-config gdk-pixbuf2 librsvg adwaita-icon-theme \
             iw linux-firmware-atheros linux-firmware-intel linux-firmware-realtek mtools openssl pahole \
             parted perl python util-linux wpa_supplicant
+          pkg-config --exists libinput libpng libjpeg libavcodec libavformat \
+            libavutil libswresample gbm egl glesv2
 
       - name: Run fast security and update tests
         run: |
