@@ -206,10 +206,17 @@ int  hda_get_volume(void) { return g_vol; }
  * mixer through its own ioctls, so without this the taskbar's cached g_vol would
  * never reflect a volume change made in Settings. Called on a throttle. */
 void hda_refresh_volume(void) {
-    if (!g_ready || g_ctl_fd < 0 || g_muted) return;
+    if (!g_ready || g_ctl_fd < 0) return;
     struct snd_ctl_elem_value ev = {0};
     ev.id = g_vol_id;
     if (ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_READ, &ev) == 0) {
+        if (g_muted) {
+            if (ev.value.integer.value[0] == g_vol_min) return;
+            /* Settings writes this mixer directly. A new nonzero level is an
+             * explicit volume adjustment and restores playback switches too. */
+            restore_mute_switches();
+            g_muted = false;
+        }
         long range = g_vol_max - g_vol_min;
         if (range > 0) g_vol = (int)((ev.value.integer.value[0] - g_vol_min) * 100 / range);
     }

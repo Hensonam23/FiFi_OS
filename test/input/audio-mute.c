@@ -34,5 +34,14 @@ int main(void) {
     g_mute_switch_count = 0;
     assert(hda_toggle_mute() && mixer_volume == 0);
     assert(!hda_toggle_mute() && mixer_volume == 84);
+    g_mute_switch_count = 1;
+    assert(hda_toggle_mute());
+    mixer_volume = 42; /* The separate Settings process changes ALSA directly. */
+    hda_refresh_volume();
+    assert(!g_muted && hda_get_volume() == 42 && mixer_switch[0] == 1);
+    g_vol_max = 87; mixer_volume = 53;
+    hda_refresh_volume();
+    assert(hda_toggle_mute() && mixer_volume == 0);
+    assert(!hda_toggle_mute() && mixer_volume == 53); /* Restore raw gain exactly. */
     puts("[audio-test] hardware mute, prior channel states, exact volume restore and switchless fallback PASS");
 }
