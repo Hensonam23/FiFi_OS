@@ -8,6 +8,13 @@ ROOT_DIR="$REPO_ROOT/initramfs/root"
 OUT_DIR="$REPO_ROOT/build-linux"
 OUT_FILE="$OUT_DIR/initramfs.cpio.gz"
 
+# Loaded AppArmor profiles are a boot requirement, so fail before compiling
+# instead of producing an image whose protection cannot start.
+[ -x /usr/bin/apparmor_parser ] || {
+    echo "[initramfs] ERROR: install apparmor before building" >&2
+    exit 1
+}
+
 mkdir -p "$OUT_DIR"
 
 # ── Busybox: provides /bin/sh, mount, ls, etc. ────────────────────────────────

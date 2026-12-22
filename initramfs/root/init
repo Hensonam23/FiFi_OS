@@ -766,8 +766,12 @@ if [ "$_aa_enabled" = Y ] && [ -x /usr/bin/apparmor_parser ] &&
     else
         echo "apparmor: profile load failed (see apparmor.log)" > /fifi-data/apparmor-status
     fi
-else
+elif [ "$_aa_enabled" != Y ]; then
     echo "apparmor: not available (kernel support required)" > /fifi-data/apparmor-status
+elif [ ! -x /usr/bin/apparmor_parser ]; then
+    echo "apparmor: parser missing from system image" > /fifi-data/apparmor-status
+else
+    echo "apparmor: policy directory missing from system image" > /fifi-data/apparmor-status
 fi
 chmod 0644 /fifi-data/apparmor.log /fifi-data/apparmor-status
 

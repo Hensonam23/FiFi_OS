@@ -29,7 +29,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm
           pacman -S --needed --noconfirm \
-            bc busybox cpio dosfstools e2fsprogs efibootmgr elfutils git grub libinput \
+            apparmor bc busybox cpio dosfstools e2fsprogs efibootmgr elfutils git grub libinput \
             libdrm libglvnd mesa \
             libpng libjpeg-turbo ffmpeg fontconfig ttf-dejavu tzdata \
             pipewire pipewire-audio pipewire-pulse alsa-utils \
@@ -37,6 +37,7 @@ jobs:
             xorg-xwayland xkeyboard-config gdk-pixbuf2 librsvg adwaita-icon-theme \
             iw linux-firmware-atheros linux-firmware-intel linux-firmware-realtek mtools openssl pahole \
             parted perl python util-linux wpa_supplicant
+          command -v apparmor_parser
           pkg-config --exists libinput libpng libjpeg libavcodec libavformat \
             libavutil libswresample gbm egl glesv2
 
