@@ -115,7 +115,8 @@ export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 export XDG_RUNTIME_DIR=/tmp
 export WAYLAND_DISPLAY=wayland-0
-export TZ=PST8PDT,M3.2.0,M11.1.0
+# Use the same IANA zone in libc and browser ICU; keep the existing Pacific clock.
+export TZ=America/Los_Angeles
 export DISPLAY=:0
 export LD_LIBRARY_PATH=/usr/lib:/usr/lib64
 export PIPEWIRE_RUNTIME_DIR=/tmp

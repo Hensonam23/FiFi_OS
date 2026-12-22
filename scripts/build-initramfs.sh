@@ -35,6 +35,16 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp -a "$ROOT_DIR/." "$STAGE/"
 
+# Browser ICU requires IANA zone names/data; libc-only POSIX TZ rules leave
+# desktop JavaScript on UTC even when the status bar displays Pacific time.
+[ -f /usr/share/zoneinfo/America/Los_Angeles ] || {
+    echo "[initramfs] ERROR: install tzdata before building" >&2
+    exit 1
+}
+mkdir -p "$STAGE/usr/share/zoneinfo"
+cp -a /usr/share/zoneinfo/. "$STAGE/usr/share/zoneinfo/"
+ln -sfn ../usr/share/zoneinfo/America/Los_Angeles "$STAGE/etc/localtime"
+
 # Native application SDK: the same versioned headers used by the built-in apps,
 # plus the scaffold/package helper. Private publisher keys are never bundled.
 mkdir -p "$STAGE/usr/include/fifi" "$STAGE/usr/bin"

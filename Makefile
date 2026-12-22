@@ -273,6 +273,10 @@ linux-runtime-test:
 linux-ai-test:
 	bash test/ai/run.sh
 
+.PHONY: linux-browser-test
+linux-browser-test:
+	bash test/browser/run.sh
+
 linux-presentation-test:
 	bash test/presentation/run.sh
 

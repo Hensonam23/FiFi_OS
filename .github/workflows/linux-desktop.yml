@@ -31,7 +31,7 @@ jobs:
           pacman -S --needed --noconfirm \
             bc busybox cpio dosfstools e2fsprogs efibootmgr elfutils git grub libinput \
             libdrm libglvnd mesa \
-            libpng libjpeg-turbo ffmpeg fontconfig ttf-dejavu \
+            libpng libjpeg-turbo ffmpeg fontconfig ttf-dejavu tzdata \
             pipewire pipewire-audio pipewire-pulse alsa-utils \
             dbus bluez bluez-utils dropbear iproute2 iputils dhcpcd nftables \
             xorg-xwayland xkeyboard-config gdk-pixbuf2 librsvg adwaita-icon-theme \
@@ -52,6 +52,7 @@ jobs:
           make linux-profile-test
           make linux-runtime-test
           make linux-ai-test
+          make linux-browser-test
           make linux-presentation-test
           make linux-release-test
 
