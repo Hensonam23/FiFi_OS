@@ -163,6 +163,54 @@ int main(void) {
     main->mapped = false;
     assert(wayland_scene_changed()); /* clear the vacated footprint */
     assert(!wayland_scene_changed());
+    /* Independent connections deliberately reuse the same numeric object IDs.
+     * Parent lookup and pointer routing must stay within their own connection. */
+    wl_client_t *isolated = &g_wl_clients[2];
+    isolated->active = true; isolated->fd = -1;
+    wl_surface_t *own = window(isolated, 20, 4);
+    own->x = 1200; own->y = 300;
+    wl_surface_t *sub = calloc(1, sizeof *sub);
+    assert(sub);
+    sub->surface_id = 100; sub->is_subsurface = true;
+    sub->parent_surface_id = 20; sub->sub_x = 7; sub->sub_y = 11;
+    wl_new_obj(isolated, 100, OBJ_SURFACE, sub);
+    assert(surface_parent(sub) == own);
+    int32_t ox, oy; uint32_t target;
+    surface_screen_origin(sub, &ox, &oy);
+    assert(ox == 1207 && oy == 311);
+    assert(surface_input_target(2, sub, 100, &target) == own && target == 20);
+    main->is_popup = true;
+    assert(!surface_in_popup_tree(sub));
+    main->is_popup = false;
+
+    /* Invalid buffer IDs cannot borrow another connection's pixels/releases. */
+    uint32_t source_pixel = 0xff00ff00;
+    wl_shm_buf_t source = {.data = &source_pixel, .width = 1, .height = 1,
+                          .stride = 4, .size = 4, .fd = -1};
+    wl_new_obj(office, 500, OBJ_BUFFER, &source);
+    office->send_used = isolated->send_used = 0;
+    uint64_t serial = own->content_serial;
+    uint32_t attach[] = {500, 0, 0};
+    request(isolated, 20, WL_SURFACE_ATTACH, attach, 3);
+    request(isolated, 20, WL_SURFACE_COMMIT, NULL, 0);
+    assert(own->content_serial == serial && own->own_pix[0] == 0);
+    assert(office->send_used == 0 && isolated->send_used == 0);
+    request(isolated, 999, WL_SURFACE_ATTACH, attach, 3);
+    request(isolated, 999, WL_SURFACE_COMMIT, NULL, 0);
+    assert(office->send_used == 0 && isolated->send_used == 0);
+    wl_new_obj(isolated, 501, OBJ_BUFFER, &source);
+    attach[0] = 501;
+    request(isolated, 20, WL_SURFACE_ATTACH, attach, 3);
+    request(isolated, 20, WL_SURFACE_COMMIT, NULL, 0);
+    assert(own->content_serial != serial && own->own_pix[0] == source_pixel);
+    assert(event(isolated, 501, WL_BUFFER_RELEASE, 0) && office->send_used == 0);
+
+    wl_new_obj(isolated, 900, OBJ_XDG_WM_BASE, NULL);
+    uint32_t foreign[] = {902, 30}; /* 30 exists only in the office connection. */
+    uint32_t old_xdg = other_document->xdg_surface_id;
+    request(isolated, 900, XDG_WM_BASE_GET_XDG_SURFACE, foreign, 2);
+    assert(other_document->xdg_surface_id == old_xdg);
+    puts("[window-controls-test] colliding client IDs preserve parent, input and buffer ownership");
     puts("[window-controls-test] decorations, resize, minimize, restore, and polite close passed");
     return 0;
 }

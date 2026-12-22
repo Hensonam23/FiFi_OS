@@ -433,6 +433,7 @@ typedef struct {
      * pushing the content off the right/bottom edge. */
     int32_t      geom_x, geom_y;  /* offset of content area within surface (shadow size) */
     int32_t      geom_w, geom_h;  /* size of content area (0 = whole buffer) */
+    wl_client_t *owner;       /* Wayland object IDs are local to this connection. */
     uint32_t     surface_id;       /* this surface's own wl_surface object ID */
     /* Pending frame callback: fired during commit (not on frame request).
      * Firing immediately on frame request causes clients to destroy buffers
@@ -518,40 +519,6 @@ struct wl_client {
     uint32_t  xdg_wm_id;
 };
 
-/* ── Orphan buffer pool ────────────────────────────────────────────────────── */
-/* Firefox/LibreWolf creates buffers in a GPU-process connection that disconnects
- * before the parent process commits surfaces. Buffers are saved here so they
- * survive the disconnect and the cross-client commit lookup can find them. */
-#define MAX_ORPHAN_BUFS 64
-typedef struct { uint32_t id; wl_shm_buf_t *buf; } orphan_buf_t;
-static orphan_buf_t g_orphan_bufs[MAX_ORPHAN_BUFS];
-static int          g_n_orphans = 0;
-
-static void orphan_save_buffers(wl_client_t *c) {
-    int saved = 0;
-    for (int i = 0; i < c->n_objs; i++) {
-        if (c->objs[i].type != OBJ_BUFFER || !c->objs[i].data) continue;
-        if (g_n_orphans >= MAX_ORPHAN_BUFS) break;
-        wl_shm_buf_t *b = c->objs[i].data;
-        fprintf(stderr, "[orphan] saving fd=%d buf_id=%u w=%d h=%d data=%p\n",
-                c->fd, c->objs[i].id, b->width, b->height, b->data);
-        g_orphan_bufs[g_n_orphans].id  = c->objs[i].id;
-        g_orphan_bufs[g_n_orphans].buf = b;
-        g_n_orphans++;
-        saved++;
-        c->objs[i].data = NULL;  /* prevent free in slot-clear */
-    }
-    if (saved) fprintf(stderr, "[orphan] saved %d buffers from fd=%d total=%d\n", saved, c->fd, g_n_orphans);
-}
-
-static wl_shm_buf_t *orphan_find(uint32_t id) {
-    for (int i = 0; i < g_n_orphans; i++)
-        if (g_orphan_bufs[i].id == id) return g_orphan_bufs[i].buf;
-    return NULL;
-}
-
-/* wl_find_obj_any is defined after the server state globals below */
-
 /* ── Server state ─────────────────────────────────────────────────────────── */
 #define MAX_WL_CLIENTS 16
 static int         g_wl_fd      = -1;   /* listening socket */
@@ -616,13 +583,7 @@ static wl_obj_t *wl_find_obj(wl_client_t *c, uint32_t id) {
     return NULL;
 }
 
-/* Exact live-set of currently-allocated buffer/pool structs (wl_shm_buf_t).
- * The orphan pool + zombie slot-reuse across Firefox's multiple client
- * connections can leave the same pointer reachable from more than one route;
- * freeing it twice aborts (double free in tcache). We track every wl_shm_buf_t
- * at allocation and free it ONLY if still tracked, removing it atomically — so a
- * second (dangling) free is a no-op. A reused heap address is re-tracked on its
- * next allocation, so this never wrongly skips a legitimate free. */
+/* Track buffer/pool allocation lifetimes so aliases are reclaimed once. */
 #define MAX_LIVE_BUFS 8192
 static void *g_live_bufs[MAX_LIVE_BUFS];
 static int   g_n_live = 0;
@@ -646,25 +607,6 @@ static bool untrack_buf(void *p) {
     return found;
 }
 
-/* Free every orphaned buffer once NO client is connected: nothing can commit a
- * cross-client buffer id any more, and keeping the mmaps pins the client's shm
- * files — a real memory leak across browser restarts. Also prevents a future
- * client's fresh buffer ids from falsely matching stale orphans. */
-static void orphan_free_if_idle(void) {
-    for (int i = 0; i < MAX_WL_CLIENTS; i++)
-        if (g_wl_clients[i].active) return;
-    for (int i = 0; i < g_n_orphans; i++) {
-        wl_shm_buf_t *b = g_orphan_bufs[i].buf;
-        if (b && untrack_buf(b)) {
-            if (b->data && b->size) munmap(b->data, b->size);
-            if (b->fd >= 0) close(b->fd);
-            free(b);
-        }
-        g_orphan_bufs[i].buf = NULL;
-    }
-    g_n_orphans = 0;
-}
-
 static void free_obj_data(wl_obj_t *o) {
     if (!o->data) return;
     if (o->type == OBJ_SURFACE) {
@@ -682,17 +624,13 @@ static void free_obj_data(wl_obj_t *o) {
         free(s);
     } else if (o->type == OBJ_SHM_POOL || o->type == OBJ_BUFFER) {
         wl_shm_buf_t *b = o->data;
-        /* Drop any other reference to this exact pointer (other slots, orphan pool)
+        /* Drop any other reference to this exact pointer (other slots)
          * so nothing tries to use it after free. */
         for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
             for (int oi = 0; oi < g_wl_clients[ci].n_objs; oi++) {
                 wl_obj_t *other = &g_wl_clients[ci].objs[oi];
                 if (other != o && other->data == b) { other->data = NULL; other->type = OBJ_NONE; }
             }
-        }
-        for (int i = 0; i < g_n_orphans; ) {
-            if (g_orphan_bufs[i].buf == b) g_orphan_bufs[i] = g_orphan_bufs[--g_n_orphans];
-            else i++;
         }
         /* Free exactly once: only if still in the live-set. */
         if (untrack_buf(b)) {
@@ -812,6 +750,7 @@ static wl_shm_buf_t *dmabuf_import(wl_client_t *c, uint32_t buf_id,
 }
 
 static wl_obj_t *wl_new_obj(wl_client_t *c, uint32_t id, obj_type_t type, void *data) {
+    if (type == OBJ_SURFACE && data) ((wl_surface_t *)data)->owner = c;
     /* If this ID already exists (from a previous session or re-use), overwrite it */
     for (int i = 0; i < c->n_objs; i++) {
         if (c->objs[i].id == id) {
@@ -847,14 +786,11 @@ static void wl_delete_obj(wl_client_t *c, uint32_t id) {
 /* Forward declaration — defined after server state globals */
 static int pending_fd_pop(void);
 
-/* Find an object in ANY client slot (active or zombie) */
-static wl_obj_t *wl_find_obj_any(uint32_t id) {
-    for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
-        if (g_wl_clients[ci].n_objs == 0) continue;
-        wl_obj_t *o = wl_find_obj(&g_wl_clients[ci], id);
-        if (o) return o;
-    }
-    return NULL;
+/* A numeric object ID from another connection can name an unrelated window. */
+static wl_surface_t *surface_parent(const wl_surface_t *s) {
+    if (!s || !s->owner) return NULL;
+    wl_obj_t *o = wl_find_obj(s->owner, s->parent_surface_id);
+    return o && o->type == OBJ_SURFACE ? o->data : NULL;
 }
 
 /* ── Event senders ───────────────────────────────────────────────────────── */
@@ -1271,28 +1207,13 @@ static void send_keymap(wl_client_t *c) {
     wl_end_msg(c, h);
 }
 
-/* Send wl_buffer.release for buffer_id. Wayland object IDs are PER-CLIENT, so
- * the release MUST go to the client that committed the surface — never a
- * different client that happens to have re-used the same numeric id (that
- * cross-client mismatch releases the wrong buffer and desyncs both clients,
- * the "channel error" cascade when Firefox + an Electron app coexist).
- * `owner` is the committing client; fall back to a scan only when the id
- * genuinely isn't in that client (Firefox's cross-process buffers). */
+/* Buffer releases, like object lookup, stay on the committing connection. */
 static void wl_release_buffer_owned(wl_client_t *owner, uint32_t buffer_id) {
-    if (!buffer_id) return;
-    if (owner && owner->active && wl_find_obj(owner, buffer_id)) {
-        int h = wl_begin_msg(owner, buffer_id, WL_BUFFER_RELEASE);
-        wl_end_msg(owner, h);
-        return;
-    }
-    for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
-        if (!g_wl_clients[ci].active) continue;
-        if (wl_find_obj(&g_wl_clients[ci], buffer_id)) {
-            int h = wl_begin_msg(&g_wl_clients[ci], buffer_id, WL_BUFFER_RELEASE);
-            wl_end_msg(&g_wl_clients[ci], h);
-            return;
-        }
-    }
+    if (!owner || !owner->active || !buffer_id) return;
+    wl_obj_t *o = wl_find_obj(owner, buffer_id);
+    if (!o || o->type != OBJ_BUFFER) return;
+    int h = wl_begin_msg(owner, buffer_id, WL_BUFFER_RELEASE);
+    wl_end_msg(owner, h);
 }
 
 /* ── Focus + interactive-op state (used by dispatch and the mouse handler) ──── */
@@ -1559,20 +1480,14 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
              * A client may commit without attaching (damage-only / frame-driven);
              * releasing again then would double-release a buffer GDK has already
              * taken back and reused as its staging surface → cairo assertion + crash.
-             * Locate the buffer (Firefox creates it in one process and commits the
-             * surface in another, so search all clients + orphan pool), copy its
-             * pixels into our OWN store, then release the client buffer exactly once. */
+             * Copy and release only a buffer from this connection. Multiple
+             * processes may share a Wayland connection, but object IDs cannot
+             * refer to another connection or to a disconnected client's objects. */
             if (s->has_new_buffer) {
                 s->has_new_buffer = false;
                 if (s->buffer_id) {
-                    /* Resolve the buffer in the COMMITTING client first. IDs are
-                     * per-client, so a same-id object in another client is a
-                     * different buffer — only fall back cross-client (then the
-                     * orphan pool) for Firefox's genuine cross-process buffers. */
                     wl_obj_t *bobj = wl_find_obj(c, s->buffer_id);
-                    if (!bobj || bobj->type != OBJ_BUFFER) bobj = wl_find_obj_any(s->buffer_id);
                     wl_shm_buf_t *src = (bobj && bobj->type == OBJ_BUFFER) ? bobj->data : NULL;
-                    if (!src) src = orphan_find(s->buffer_id);
                     if (src && src->data) {
                         surface_copy_buffer(s, src);  /* sets own_pix/own_w/own_h, mapped */
                         /* Honor the opaque region: force full alpha on the pixels
@@ -1887,11 +1802,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&xdg_surf_id, args,   4);
             memcpy(&surf_id,     args+4, 4);
             wl_new_obj(c, xdg_surf_id, OBJ_XDG_SURFACE, NULL);
-            /* link surface to its xdg_surface — SAME client first: object IDs are
-             * per-connection, so an any-client lookup can hit another app's surface
-             * when several Wayland apps run at once (windows then never map). */
+            /* Link only objects belonging to this connection. */
             wl_obj_t *so = wl_find_obj(c, surf_id);
-            if (!so || so->type != OBJ_SURFACE) so = wl_find_obj_any(surf_id);
             if (so && so->type == OBJ_SURFACE && so->data) {
                 wl_surface_t *s = so->data;
                 s->xdg_surface_id = xdg_surf_id;
@@ -2355,7 +2267,6 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&xs_id,   args,     4);
             memcpy(&surf_id, args + 4, 4);
             wl_obj_t *so = wl_find_obj(c, surf_id);
-            if (!so || so->type != OBJ_SURFACE) so = wl_find_obj_any(surf_id);
             wl_surface_t *s = (so && so->type == OBJ_SURFACE) ? so->data : NULL;
             wl_new_obj(c, xs_id, OBJ_XWL_SURFACE, s);
             fprintf(stderr, "[wayland] xwl get_xwayland_surface obj=%u surface=%u (s=%p)\n",
@@ -2392,7 +2303,6 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&surf_id,   args + 4, 4);
             memcpy(&parent_id, args + 8, 4);
             wl_obj_t *so = wl_find_obj(c, surf_id);
-            if (!so || so->type != OBJ_SURFACE) so = wl_find_obj_any(surf_id);
             wl_surface_t *s = (so && so->type == OBJ_SURFACE) ? so->data : NULL;
             if (s) {
                 s->is_subsurface      = true;
@@ -2598,42 +2508,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
         break;
 
     default:
-        /* Unknown/destroyed object — silently handle commit to unblock Firefox.
-         * When closing a tab, Firefox commits to a surface we don't know about.
-         * Without sending buffer_release + frame_done, Firefox hangs/crashes. */
-        if (type == OBJ_NONE) {
-            static uint32_t s_pending_buf = 0;
-            if (opcode == WL_SURFACE_ATTACH && args_len >= 4) {
-                /* Remember the buffer being attached to this unknown surface */
-                memcpy(&s_pending_buf, args, 4);
-            } else if (opcode == WL_SURFACE_COMMIT) {
-                /* Send buffer_release so Firefox doesn't wait forever. The buffer
-                 * was attached on THIS client (c), so release it to c — never a
-                 * different client with a colliding id. */
-                if (s_pending_buf) {
-                    wl_client_t *bowner = wl_find_obj(c, s_pending_buf) ? c : NULL;
-                    if (!bowner) {
-                        for (int _ci = 0; _ci < MAX_WL_CLIENTS; _ci++) {
-                            if (g_wl_clients[_ci].active &&
-                                wl_find_obj(&g_wl_clients[_ci], s_pending_buf)) {
-                                bowner = &g_wl_clients[_ci]; break;
-                            }
-                        }
-                    }
-                    if (bowner && bowner->fd >= 0) {
-                        int h = wl_begin_msg(bowner, s_pending_buf, WL_BUFFER_RELEASE);
-                        wl_end_msg(bowner, h);
-                        wl_client_flush(bowner);
-                    }
-                    s_pending_buf = 0;
-                }
-            } else if (opcode == WL_SURFACE_FRAME && args_len >= 4) {
-                /* Fire frame callback immediately so rendering loop doesn't stall */
-                uint32_t cb_id; memcpy(&cb_id, args, 4);
-                wl_new_obj(c, cb_id, OBJ_CALLBACK, NULL);
-                send_wl_callback_done(c, cb_id, g_global_serial++);
-            }
-        }
+        /* Unsupported interfaces or destroyed objects cannot reference another
+         * connection's buffers or synthesize events to unrelated objects. */
         break;
     }
 }
@@ -2683,24 +2559,15 @@ static void wl_client_recv(wl_client_t *c) {
     if (n <= 0) {
         if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
             fprintf(stderr, "[wayland] client fd=%d disconnected\n", c->fd);
-            /* Rescue buffers to the orphan pool (a parent process may still commit
-             * a surface referencing a GPU-process buffer after that process exits).
-             * orphan_save NULLs each saved buffer's slot data so it won't be freed. */
-            orphan_save_buffers(c);
-            /* Free EVERYTHING else and reset the slot. Previously we kept all objects
-             * as "zombies" for ID reuse — but that left pools and other structs with
-             * live pointers that got aliased/double-freed across Firefox's many
-             * connect/disconnect cycles. A Wayland reconnect is a NEW connection with
-             * a fresh object-ID space, so there is nothing legitimate to preserve. */
+            /* Reclaim this connection's objects; reconnects have fresh IDs. */
             for (int i = 0; i < c->n_objs; i++)
-                free_obj_data(&c->objs[i]);   /* rescued buffers are data=NULL → no-op */
+                free_obj_data(&c->objs[i]);
             c->n_objs = 0;
             c->compositor_id = c->shm_id = c->seat_id = 0;
             c->keyboard_id = c->pointer_id = c->output_id = c->xdg_wm_id = 0;
             close(c->fd);
             c->fd     = -1;
             c->active = false;
-            orphan_free_if_idle();   /* last client gone → reclaim orphaned buffers */
         }
         return;
     }
@@ -2740,11 +2607,10 @@ static void wl_client_flush(wl_client_t *c) {
         c->send_used -= n;
     } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
         /* Objects are NOT freed here: flush is called mid-dispatch while callers
-         * still hold pointers into the object pool. The slot is cleaned (buffers
-         * orphan-rescued, objects freed) when it is reused in wayland_poll(). */
+         * still hold pointers into the object pool. The slot's objects are
+         * freed when it is reused in wayland_poll(). */
         fprintf(stderr, "[wayland] flush error fd=%d: %s\n", c->fd, strerror(errno));
         close(c->fd); c->fd = -1; c->active = false;
-        orphan_free_if_idle();
     }
 }
 
@@ -2762,8 +2628,7 @@ static void surface_screen_origin(wl_surface_t *s, int32_t *ox, int32_t *oy) {
         if (s->is_popup)      { ax += s->popup_x; ay += s->popup_y; return (void)(*ox = ax, *oy = ay); }
         if (s->is_subsurface) {
             ax += s->sub_x; ay += s->sub_y;
-            wl_obj_t *po = wl_find_obj_any(s->parent_surface_id);
-            s = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+            s = surface_parent(s);
             continue;
         }
         ax += s->x; ay += s->y; break;
@@ -2779,8 +2644,7 @@ static bool surface_in_popup_tree(wl_surface_t *s) {
     while (s && guard++ < 8) {
         if (s->is_popup) return true;
         if (!s->is_subsurface) return false;
-        wl_obj_t *po = wl_find_obj_any(s->parent_surface_id);
-        s = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+        s = surface_parent(s);
     }
     return false;
 }
@@ -2800,8 +2664,7 @@ static wl_surface_t *surface_input_target(int ci, wl_surface_t *s, uint32_t in_i
     int guard = 0;
     while (s && s->is_subsurface && guard++ < 8) {
         uint32_t pid = s->parent_surface_id;
-        wl_obj_t *po = wl_find_obj_any(pid);
-        wl_surface_t *p = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+        wl_surface_t *p = surface_parent(s);
         if (!p) break;
         *out_id = pid;   /* parent_surface_id IS the parent's object id */
         s = p;
@@ -4049,8 +3912,7 @@ bool wayland_covers(int32_t x, int32_t y) {
             if (!s || !s->mapped || !s->own_pix || s->minimized || s->is_popup) continue;
             int32_t ox = s->x, oy = s->y;
             if (s->is_subsurface) {
-                wl_obj_t *po = wl_find_obj_any(s->parent_surface_id);
-                wl_surface_t *p = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+                wl_surface_t *p = surface_parent(s);
                 if (p) {
                     int32_t pox = p->is_popup ? p->popup_x : p->x;
                     int32_t poy = p->is_popup ? p->popup_y : p->y;
@@ -4365,8 +4227,7 @@ static void blit_one_surface(int ci, wl_surface_t *s) {
     if (s->is_popup) {
         bx = s->popup_x; by = s->popup_y;
     } else if (s->is_subsurface) {
-        wl_obj_t *po = wl_find_obj_any(s->parent_surface_id);
-        wl_surface_t *p = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+        wl_surface_t *p = surface_parent(s);
         if (!p) return;
         /* Parent origin: a popup parent (e.g. a menu) is positioned via popup_x/y,
          * NOT x/y (which stays 0). Firefox renders menu content as a subsurface of
@@ -4453,8 +4314,7 @@ void wayland_blit_surfaces(void) {
             /* subsurface belongs to this toplevel if its ancestor chain leads here */
             wl_surface_t *anc = sub; int guard = 0;
             while (anc && anc->is_subsurface && guard++ < 8) {
-                wl_obj_t *po = wl_find_obj_any(anc->parent_surface_id);
-                anc = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+                anc = surface_parent(anc);
             }
             if (anc == tops[i].s)
                 blit_one_surface(tops[i].ci, sub);
@@ -4483,8 +4343,7 @@ void wayland_blit_surfaces(void) {
                 if (!sub || !sub->is_subsurface || sub->is_popup) continue;
                 wl_surface_t *anc = sub; int guard = 0;
                 while (anc && anc->is_subsurface && guard++ < 8) {
-                    wl_obj_t *po = wl_find_obj_any(anc->parent_surface_id);
-                    anc = (po && po->type == OBJ_SURFACE) ? po->data : NULL;
+                    anc = surface_parent(anc);
                 }
                 if (anc == s)
                     blit_one_surface(ci, sub);
@@ -4573,10 +4432,8 @@ void wayland_poll(void) {
                 /* The slot can still hold objects if its previous client died on a
                  * flush error (the recv path frees everything; the flush path must
                  * not — dispatch may hold pointers into the pool). Free them now,
-                 * rescuing buffers first, so a NEW connection (a fresh object-ID
-                 * space) never inherits another client's stale objects. */
+                 * so a new connection never inherits stale protocol objects. */
                 if (g_wl_clients[i].n_objs > 0) {
-                    orphan_save_buffers(&g_wl_clients[i]);
                     for (int oi = 0; oi < g_wl_clients[i].n_objs; oi++)
                         free_obj_data(&g_wl_clients[i].objs[oi]);
                     g_wl_clients[i].n_objs = 0;

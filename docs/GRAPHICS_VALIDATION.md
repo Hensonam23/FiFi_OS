@@ -47,3 +47,15 @@ application textures then upload when their content changes. Fullscreen client
 direct scanout, tiled dmabuf import, and presentation-time frame callbacks are
 separate follow-up work. LibreWolf retains its targeted software-rendering
 workaround until GPU-buffer import supports its allocations.
+
+## Multiple application connections
+
+A normal-window playback check exposed colliding Wayland IDs when two separate
+LibreWolf profiles were open. Subsurface parents now resolve through the
+connection that owns the surface, including drawing, screen origins and input.
+Buffer lookup/release and role assignment also stay within that connection;
+disconnected clients no longer donate protocol objects to future connections.
+
+The window-control regression test deliberately reuses surface and buffer IDs
+across three connections. It checks parent selection, input coordinates, popup
+ancestry, rejected foreign buffers/roles, and valid same-client commits/releases.
