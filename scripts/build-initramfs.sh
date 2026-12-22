@@ -448,15 +448,15 @@ echo "[initramfs] app-support libraries bundled"
 # build works on both Arch-style /usr/lib and multiarch build hosts, then stage
 # each SONAME plus the complete dynamic dependency closure.
 echo "[initramfs] bundling desktop media codecs (FFmpeg)..."
+. "$REPO_ROOT/scripts/find-runtime-library.sh"
 _fifi_media_found=0
 for _media_soname in libavcodec.so libavformat.so libavutil.so libswresample.so; do
-    _media_src="$(ldconfig -p 2>/dev/null | awk -v n="$_media_soname" \
-        '$1 == n || index($1, n ".") == 1 { print $NF; exit }')"
+    _media_src="$(find_runtime_library "$_media_soname")"
     [ -f "$_media_src" ] || continue
     _fifi_media_found=$((_fifi_media_found + 1))
     _media_real="$(readlink -f "$_media_src" 2>/dev/null || printf '%s' "$_media_src")"
     _media_name="$(objdump -p "$_media_real" 2>/dev/null |
-        awk '/SONAME/{print $2; exit}')"
+        awk '/SONAME/ && !found {print $2; found=1}')"
     [ -n "$_media_name" ] || _media_name="$(basename "$_media_src")"
     cp -L "$_media_real" "$STAGE/usr/lib/$_media_name"
     ldd "$_media_real" 2>/dev/null | awk '/=> \/.*\(/{print $3}' |

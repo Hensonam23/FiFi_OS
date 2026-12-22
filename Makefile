@@ -265,6 +265,10 @@ linux-settings-test:
 linux-profile-test:
 	bash test/profile/run.sh
 
+.PHONY: linux-runtime-test
+linux-runtime-test:
+	bash test/runtime/run.sh
+
 linux-presentation-test:
 	bash test/presentation/run.sh
 
