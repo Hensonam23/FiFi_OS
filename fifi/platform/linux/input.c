@@ -48,6 +48,7 @@
 #define FIFI_KEY_F10    0x93u
 #define FIFI_KEY_F11    0x94u
 #define FIFI_KEY_F12    0x95u
+#define FIFI_KEY_AUDIO_MUTE 0xA0u
 #define FIFI_KEY_SUPER_LEFT  0x98u
 #define FIFI_KEY_SUPER_RIGHT 0x99u
 #define FIFI_KEY_SUPER_UP    0x9Au
@@ -405,6 +406,11 @@ static inline bool is_system_key(uint8_t c) {
 
 static void kb_push_internal(uint8_t c) {
     if (!c) return;
+    if (c == FIFI_KEY_AUDIO_MUTE) {
+        if (g_gui_used < GUI_RING)
+            g_gui_ring[(g_gui_head + g_gui_used++) % GUI_RING] = c;
+        return; /* A system toggle must never become terminal/application text. */
+    }
     if (g_gui_capture || is_system_key(c)) {
         if (g_gui_used < GUI_RING) {
             g_gui_ring[(g_gui_head + g_gui_used) % GUI_RING] = c;
@@ -416,6 +422,12 @@ static void kb_push_internal(uint8_t c) {
         g_kb_ring[(g_kb_head + g_kb_used) % KB_RING] = c;
         g_kb_used++;
     }
+}
+
+static bool handle_mute_key(uint16_t code, int value) {
+    if (code != KEY_MUTE) return false;
+    if (value == 1) kb_push_internal(FIFI_KEY_AUDIO_MUTE);
+    return true; /* Consume release and autorepeat without toggling again. */
 }
 
 /* ── Software mouse cursor ───────────────────────────────────────────────── */
@@ -1221,6 +1233,7 @@ static void input_poll_mode(bool poll_pointer, bool poll_controls) {
                 }
                 continue;
             }
+            if (handle_mute_key((uint16_t)ev.code, ev.value)) continue;
             /* Always enqueue raw evdev event for Wayland key forwarding */
             raw_key_push((uint16_t)ev.code, ev.value ? 1 : 0);
 

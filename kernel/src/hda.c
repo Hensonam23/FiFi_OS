@@ -301,7 +301,10 @@ void hda_stop(void) {
     stream_start();
 }
 
+static bool s_muted;
+static int s_unmuted_volume = 50;
 void hda_set_volume(int vol) {
+    s_muted = false;
     if (vol < 0)   vol = 0;
     if (vol > 100) vol = 100;
     s_volume = vol;
@@ -319,4 +322,12 @@ void hda_poll(void) {
         fill_pcm(0);
         stream_start();
     }
+}
+
+bool hda_toggle_mute(void) {
+    if (s_muted) { hda_set_volume(s_unmuted_volume); return false; }
+    s_unmuted_volume = hda_get_volume();
+    hda_set_volume(0);
+    s_muted = true;
+    return true;
 }

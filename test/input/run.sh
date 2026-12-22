@@ -19,6 +19,16 @@ grep -Fq 'replacement pointer receives a fresh' \
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+gcc -std=c11 -O2 -D_GNU_SOURCE -ffunction-sections -fdata-sections \
+    -I"$ROOT/fifi/platform/linux/include" -I"$ROOT/kernel/include" \
+    $(pkg-config --cflags libinput) "$ROOT/test/input/mute-key.c" \
+    -Wl,--gc-sections -o "$TMP/mute-key"
+"$TMP/mute-key"
+gcc -std=c11 -O2 -D_GNU_SOURCE -ffunction-sections -fdata-sections \
+    -I"$ROOT/kernel/include" "$ROOT/test/input/audio-mute.c" \
+    -Wl,--gc-sections -lm -o "$TMP/audio-mute"
+"$TMP/audio-mute"
+
 cat > "$TMP/touchpad-axis.c" <<'EOF'
 #include "fifi/platform/linux/include/touchpad_axis.h"
 

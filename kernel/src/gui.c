@@ -1481,6 +1481,16 @@ void gui_on_tick(void) {
                     if (gui_spawn_app) gui_spawn_app("/bin/fifi-calc");
                     continue;
                 }
+                if ((uint8_t)ch == KEY_AUDIO_MUTE) {
+                    bool muted = hda_toggle_mute();
+                    redraw_status_cluster();
+                    char message[32];
+                    if (muted) snprintf(message, sizeof message, "Muted");
+                    else snprintf(message, sizeof message, "Volume: %d%%", hda_get_volume());
+                    gui_toast_extern(message, 0x0060a0e0u);
+                    if (g_wins[2].active && g_wins[2].state != WIN_HIDDEN) tick_redraw();
+                    continue;
+                }
                 /* ── F11/F12: Volume Down / Up ── */
                 if ((uint8_t)ch == KEY_F11) {
                     int v = hda_get_volume() - 5; if (v < 0) v = 0;

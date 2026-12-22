@@ -31,6 +31,27 @@ static long   g_vol_min   = 0;
 static long   g_vol_max   = 100;
 static int    g_vol_count = 2;
 
+static bool g_muted;
+static int g_unmuted_volume = 50;
+static struct snd_ctl_elem_value g_mute_volume_before;
+static bool g_mute_volume_captured;
+#define MAX_MUTE_SWITCHES 64
+static struct {
+    struct snd_ctl_elem_id id;
+    unsigned int count;
+    struct snd_ctl_elem_value before;
+    bool captured;
+} g_mute_switches[MAX_MUTE_SWITCHES];
+static int g_mute_switch_count;
+
+static void restore_mute_switches(void) {
+    for (int i = 0; i < g_mute_switch_count; i++) {
+        if (g_mute_switches[i].captured)
+            ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &g_mute_switches[i].before);
+        g_mute_switches[i].captured = false;
+    }
+}
+
 bool hda_init(void) {
     /* Scan all cards until we find one with a usable volume element.
      * Card 0 is often HDMI (no master volume) — the analog headphone
@@ -129,6 +150,10 @@ bool hda_init(void) {
         si.id = ids[i];
         if (ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_INFO, &si) < 0) continue;
         if (si.type != SNDRV_CTL_ELEM_TYPE_BOOLEAN) continue;
+        if (si.count > 0 && si.count <= 128 && g_mute_switch_count < MAX_MUTE_SWITCHES) {
+            g_mute_switches[g_mute_switch_count].id = ids[i];
+            g_mute_switches[g_mute_switch_count++].count = si.count;
+        }
         struct snd_ctl_elem_value sv = {0};
         sv.id = ids[i];
         if (ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_READ, &sv) < 0) continue;
@@ -181,7 +206,7 @@ int  hda_get_volume(void) { return g_vol; }
  * mixer through its own ioctls, so without this the taskbar's cached g_vol would
  * never reflect a volume change made in Settings. Called on a throttle. */
 void hda_refresh_volume(void) {
-    if (!g_ready || g_ctl_fd < 0) return;
+    if (!g_ready || g_ctl_fd < 0 || g_muted) return;
     struct snd_ctl_elem_value ev = {0};
     ev.id = g_vol_id;
     if (ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_READ, &ev) == 0) {
@@ -191,6 +216,7 @@ void hda_refresh_volume(void) {
 }
 
 void hda_set_volume(int v) {
+    if (g_muted) { restore_mute_switches(); g_muted = false; }
     if (v < 0) v = 0;
     if (v > 100) v = 100;
     g_vol = v;
@@ -207,6 +233,36 @@ void hda_set_volume(int v) {
         ev.value.integer.value[i] = raw;
 
     ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &ev);
+}
+
+/* Mute every playback switch, preserving each channel's exact prior state.
+ * Volume zero also covers devices that expose no hardware mute switch. */
+bool hda_toggle_mute(void) {
+    if (g_muted) {
+        hda_set_volume(g_unmuted_volume);
+        if (g_mute_volume_captured)
+            ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &g_mute_volume_before);
+        return false;
+    }
+    hda_refresh_volume();
+    g_unmuted_volume = g_vol;
+    memset(&g_mute_volume_before, 0, sizeof g_mute_volume_before);
+    g_mute_volume_before.id = g_vol_id;
+    g_mute_volume_captured = g_ready &&
+        ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_READ, &g_mute_volume_before) == 0;
+    hda_set_volume(0);
+    for (int i = 0; g_ready && i < g_mute_switch_count; i++) {
+        struct snd_ctl_elem_value ev = {0};
+        ev.id = g_mute_switches[i].id;
+        if (ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_READ, &ev) < 0) continue;
+        g_mute_switches[i].before = ev;
+        g_mute_switches[i].captured = true;
+        for (unsigned int j = 0; j < g_mute_switches[i].count; j++)
+            ev.value.integer.value[j] = 0;
+        ioctl(g_ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &ev);
+    }
+    g_muted = true;
+    return true;
 }
 
 /* ── Tone generation via ALSA PCM ioctls ────────────────────────────────────
