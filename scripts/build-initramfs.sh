@@ -529,6 +529,23 @@ if [ -x /usr/bin/gdk-pixbuf-query-loaders ]; then
 fi
 echo "[initramfs] GUI runtime libraries bundled"
 
+gcc -std=c11 -O2 -Wall -Wextra -Werror \
+    "$REPO_ROOT/fifi/platform/linux/fifi-agent-exec.c" -o "$STAGE/usr/bin/fifi-agent-exec"
+chmod 0755 "$STAGE/usr/bin/fifi-agent-exec"
+
+# Standard read-only hardware tools are also used by the local agent.
+for tool in lscpu lsblk; do
+    bin="$(command -v "$tool" 2>/dev/null || true)"
+    [ -x "$bin" ] || { echo "[initramfs] ERROR: install util-linux ($tool missing)" >&2; exit 1; }
+    rm -f "$STAGE/usr/bin/$tool"
+    cp "$bin" "$STAGE/usr/bin/$tool"
+    ldd "$bin" 2>/dev/null | awk '/=> \/.*\(/{print $3}' | while read -r lib; do
+        [ -f "$lib" ] || continue
+        dest="$STAGE/usr/lib/$(basename "$lib")"
+        [ -f "$dest" ] || cp -L "$lib" "$dest"
+    done
+done
+
 # ── Disk installer tools (parted, mkfs.ext4, mkfs.fat, blkid, grub-install) ──
 echo "[initramfs] bundling disk installer tools..."
 cp "$STAGE/bin/fifi-install.sh" "$STAGE/bin/fifi-install.sh" 2>/dev/null || true  # already staged above

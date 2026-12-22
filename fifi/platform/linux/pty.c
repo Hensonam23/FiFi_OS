@@ -125,6 +125,8 @@ void pty_init(void) {
         setenv("LANG",   "C.UTF-8",    1);  /* UTF-8 locale for proper character handling */
         setenv("LC_ALL", "C.UTF-8",    1);
         setenv("HOME",   "/fifi-data/home", 1);
+        /* New sessions belong in the desktop user's writable home. */
+        if (chdir("/fifi-data/home") != 0) (void)chdir("/");
         setenv("PATH",   "/usr/local/bin:/bin:/sbin:/usr/bin:/usr/sbin:/fifi-data/local/bin", 1);
         setenv("USER",   "fifi",       1);
         setenv("SHELL",  "/bin/sh",    1);

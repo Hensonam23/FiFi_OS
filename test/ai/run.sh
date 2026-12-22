@@ -80,3 +80,5 @@ sh -n "$ROOT/initramfs/root/usr/bin/fifi-ai-serve" \
       "$ROOT/initramfs/root/usr/bin/fifi-ai" \
       "$ROOT/initramfs/root/usr/share/fifi/ai-runtime.sh"
 echo '[ai-test] GPU selection, readiness, active requests, Play policy and PID reuse checks PASS'
+
+bash "$ROOT/test/ai/agent-support.sh"

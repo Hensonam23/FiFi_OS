@@ -208,6 +208,8 @@ keys. The pre-migration file is retained as
 
 ## Roadmap
 
+The current [desktop polish and hardware follow-up](docs/DESKTOP_POLISH_BACKLOG.md) records observed problems, redesign work, and checks still needed on real hardware.
+
 **Active development:** The Linux version is the sole focus for the foreseeable future. FiFi OS first ships as a polished, reliable Linux-based desktop/laptop system; future ARM64, tablet, phone, and headless profiles also use Linux. Embedded and automotive are out of scope.
 
 **Long-term direction:** Bare-metal remains a future project, not an active parallel track. Work on it resumes only after the Linux version is mature and reliably shipping; Linux development will not be delayed to maintain bare-metal parity in the meantime.
@@ -478,6 +480,11 @@ FiFi OS is built with three equal priorities: gaming performance, security, and 
 
 A local AI assistant with no cloud, no account, and no data leaving the machine. It runs a small language model (via llama.cpp) entirely on your hardware, useful for help with the terminal, writing, and security analysis. Completely optional and completely offline. Chat from the terminal with `ai` or `fifi-ai`, run the agentic mode with `fifi-agent`, or keep a resident model loaded with `fifi-ai-serve`. It is a desktop/laptop feature by design and is omitted from future mobile builds.
 
+`fifi-agent --capabilities` reports its actual user identity, writable home,
+available tools and system-broker availability. The agent can inspect the
+system, edit user files and launch installed apps, with changes following the
+selected confirmation mode. Command results include real exit status; long
+commands and captured output are bounded. `/reset` starts a fresh conversation.
 
 The pinned llama.cpp runtime uses Vulkan when a hardware device is available,
 preferring a discrete NVIDIA GPU on hybrid laptops. It fits the installed model

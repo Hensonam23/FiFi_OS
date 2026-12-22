@@ -883,6 +883,8 @@ static int tab_spawn(Tab *t) {
         setenv("LANG",  "C.UTF-8", 1);
         setenv("LC_ALL","C.UTF-8", 1);
         setenv("HOME",  "/fifi-data/home", 1);
+        /* New sessions belong in the desktop user's writable home. */
+        if (chdir("/fifi-data/home") != 0) (void)chdir("/");
         setenv("PATH",  "/usr/local/bin:/fifi-data/bin:/bin:/sbin:/usr/bin:/usr/sbin", 1);
         setenv("USER",  "fifi",           1);
         setenv("SHELL", "/bin/sh",        1);

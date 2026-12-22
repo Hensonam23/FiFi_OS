@@ -48,8 +48,8 @@ test -x "$ROOT/initramfs/root/usr/bin/fifi-health"
 grep -Fq "'/run/fifi-admin.sock:Administrative broker'" \
     "$ROOT/initramfs/root/usr/bin/fifi-health"
 grep -Fq 'FiFi OS does not use systemd' "$ROOT/initramfs/root/usr/bin/fifi-agent"
-grep -Fq 'fifi-health|top' "$ROOT/initramfs/root/usr/bin/fifi-agent"
-grep -Fq 'Run it? [Y/N]:' "$ROOT/initramfs/root/usr/bin/fifi-agent"
+grep -Fq 'fifi-health|vmstat' "$ROOT/initramfs/root/usr/share/fifi/agent-support.sh"
+grep -Fq 'Run it? [Y/N]:' "$ROOT/initramfs/root/usr/share/fifi/agent-support.sh"
 
 echo "[test-security] Wi-Fi diagnostics describe only the current boot"
 grep -Fq "'=== current boot ===' > /fifi-data/wifi.log" \
