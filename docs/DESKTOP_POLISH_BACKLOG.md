@@ -1,6 +1,6 @@
 # Desktop polish and hardware follow-up
 
-Updated December 22, 2026 while testing V1.030 on the Lenovo Legion at
+Updated December 22, 2026 while testing V1.031 on the Lenovo Legion at
 2560x1600, 240 Hz. This is a work queue, not a list of completed features.
 
 ## Fix first
@@ -49,6 +49,11 @@ Updated December 22, 2026 while testing V1.030 on the Lenovo Legion at
 
 ## Verified milestones to preserve
 
+- Restart testing found Ctrl remained logically pressed after Ctrl+Q closed the
+  browser before its key release was routed. V1.031 tracks modifier changes
+  while Wayland lacks focus, without delivering those keystrokes to an old or
+  hidden client. The regression test checks the next browser key has no stale
+  Ctrl modifier. Full laptop restart/focus-transition checks remain required.
 - V1.030 prototype: fullscreen YouTube hides both panels and their hit regions,
   including bottom-edge hover. A 20 ms click opened the player's settings;
   raising native Settings restored the dock. Stacking/minimize/close paths have

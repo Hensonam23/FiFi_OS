@@ -3458,9 +3458,8 @@ void wayland_send_scroll(int8_t dir) {
  * key is a Linux evdev keycode (KEY_A=30, etc.), state: 1=press, 0=release.
  * Tracks modifier keys so clients see correct shift/ctrl/alt state (xkb "us"
  * mod bits: Shift=1, Lock=2, Control=4, Mod1/Alt=8, Mod2/Num=16, Mod4/Super=64). */
-void wayland_send_key(uint32_t evdev_key, uint32_t state) {
-    static uint32_t s_depressed = 0;
-    static uint32_t s_locked    = 0;
+static uint32_t g_kbd_depressed, g_kbd_locked;
+void wayland_track_key_state(uint32_t evdev_key, uint32_t state) {
     uint32_t bit = 0;
     switch (evdev_key) {
         case 42: case 54:   bit = 1u;  break;   /* L/R shift  */
@@ -3468,8 +3467,12 @@ void wayland_send_key(uint32_t evdev_key, uint32_t state) {
         case 56: case 100:  bit = 8u;  break;   /* L/R alt    */
         case 125: case 126: bit = 64u; break;   /* L/R super  */
     }
-    if (bit) { if (state) s_depressed |= bit; else s_depressed &= ~bit; }
-    if (evdev_key == 58 && state) s_locked ^= 2u;    /* capslock toggles Lock */
+    if (bit) { if (state) g_kbd_depressed |= bit; else g_kbd_depressed &= ~bit; }
+    if (evdev_key == 58 && state) g_kbd_locked ^= 2u; /* capslock toggles Lock */
+}
+
+void wayland_send_key(uint32_t evdev_key, uint32_t state) {
+    wayland_track_key_state(evdev_key, state);
 
     /* Keys go to the KEYBOARD-focused surface (a real toplevel), which stays put
      * while the pointer is over a menu — not the pointer-focused popup. */
@@ -3480,9 +3483,9 @@ void wayland_send_key(uint32_t evdev_key, uint32_t state) {
     /* modifiers first so the key is interpreted with the current state */
     int h = wl_begin_msg(fc, fc->keyboard_id, WL_KBD_MODIFIERS);
     wl_push_u32(fc, ser);
-    wl_push_u32(fc, s_depressed);
+    wl_push_u32(fc, g_kbd_depressed);
     wl_push_u32(fc, 0);          /* latched */
-    wl_push_u32(fc, s_locked);
+    wl_push_u32(fc, g_kbd_locked);
     wl_push_u32(fc, 0);          /* group */
     wl_end_msg(fc, h);
     h = wl_begin_msg(fc, fc->keyboard_id, WL_KBD_KEY);

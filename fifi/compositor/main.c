@@ -75,6 +75,7 @@ void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
 bool wayland_pointer_locked(void);
 void wayland_release_pointer_lock(void);
 void wayland_send_key(uint32_t evdev_key, uint32_t state);
+void wayland_track_key_state(uint32_t evdev_key, uint32_t state);
 bool wayland_has_focus(void);
 bool ipc_hit_test(int32_t mx, int32_t my);
 bool ipc_drag_update(int32_t mx, int32_t my, bool lbtn);
@@ -1155,8 +1156,11 @@ int main(void) {
                 while (keyboard_try_get_raw(&raw_code, &raw_state))
                     wayland_send_key(raw_code, raw_state);
             } else {
-                /* Drain queue even when no Wayland focus to prevent buildup */
-                while (keyboard_try_get_raw(&raw_code, &raw_state)) {}
+                /* A shortcut can close/minimize a client before its modifier
+                 * is released. Keep state current without forwarding keys to
+                 * a hidden or unfocused application. */
+                while (keyboard_try_get_raw(&raw_code, &raw_state))
+                    wayland_track_key_state(raw_code, raw_state);
             }
         }
 

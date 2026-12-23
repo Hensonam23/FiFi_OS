@@ -84,6 +84,25 @@ int main(void) {
     wl_surface_t *main = window(office, 20, 3);
     wl_surface_t *other_document = window(office, 30, 1);
     wl_surface_t *web = window(browser, 20, 2); /* IDs are per connection. */
+    /* Ctrl+Q may remove focus before Ctrl is released. Reopening a browser
+     * must not turn a plain K or click into a Ctrl shortcut. Tracking while
+     * unfocused must not deliver private keystrokes to the old client. */
+    office->keyboard_id = 700; g_kbd_ci = 0; g_kbd_sid = 20;
+    wayland_send_key(29, 1);
+    assert(g_kbd_depressed == 4);
+    office->send_used = 0; g_kbd_ci = -1; g_kbd_sid = 0;
+    wayland_track_key_state(29, 0);
+    wayland_track_key_state(37, 1);
+    wayland_track_key_state(37, 0);
+    assert(g_kbd_depressed == 0 && office->send_used == 0);
+    g_kbd_ci = 0; g_kbd_sid = 20;
+    wayland_send_key(37, 1);
+    uint32_t modifiers;
+    memcpy(&modifiers, office->send + 12, 4);
+    assert(modifiers == 0);
+    wayland_send_key(37, 0);
+    office->send_used = 0; office->keyboard_id = 0;
+    g_kbd_ci = -1; g_kbd_sid = 0;
     assert(!wayland_fullscreen_visible());
     web->fullscreen = true;
     assert(!wayland_fullscreen_visible()); /* a window above the video */
@@ -226,6 +245,6 @@ int main(void) {
     request(isolated, 900, XDG_WM_BASE_GET_XDG_SURFACE, foreign, 2);
     assert(other_document->xdg_surface_id == old_xdg);
     puts("[window-controls-test] colliding client IDs preserve parent, input and buffer ownership");
-    puts("[window-controls-test] decorations, resize, minimize, restore, and polite close passed");
+    puts("[window-controls-test] decorations, resize, minimize, restore, close and modifier release passed");
     return 0;
 }
