@@ -124,7 +124,8 @@ fi
 # Respect the root desktop entry's Icon identity and its matching high-resolution
 # variants. File size cannot distinguish a suite icon from Writer/Math/etc.
 icon_png="$APPS/$name.png"
-. /usr/share/fifi/app-icons.sh
+# The helper is bundled beside this script in both the image and source tree.
+. "$(dirname "$0")/app-icons.sh"
 if best=$(fifi_app_icon_path "$ext/squashfs-root"); then
     cmp -s "$best" "$icon_png" || cp "$best" "$icon_png" 2>/dev/null || true
 fi

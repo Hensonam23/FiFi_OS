@@ -1,6 +1,6 @@
 # Desktop polish and hardware follow-up
 
-Updated December 22, 2026 while testing V1.031 on the Lenovo Legion at
+Updated December 22, 2026 while testing V1.032 on the Lenovo Legion at
 2560x1600, 240 Hz. This is a work queue, not a list of completed features.
 
 ## Fix first
@@ -18,6 +18,9 @@ Updated December 22, 2026 while testing V1.031 on the Lenovo Legion at
   browser and LibreOffice use visibly different sizing. Audit font size, hit
   areas, titlebar buttons and mixed-DPI external displays; add a coherent
   scaling policy rather than separate font-size adjustments alone.
+  Browser Page Info also has dark text on a dark background: the launcher's
+  universal chrome text-color override needs narrower scope or a matching
+  theme. Test auxiliary dialogs as well as the main browser window.
 - **Window placement and session state.** New windows cluster over each other,
   and Terminal starts in a small default geometry. Specify sensible initial
   sizes, retained geometry/maximization, and recovery when a monitor disappears.
