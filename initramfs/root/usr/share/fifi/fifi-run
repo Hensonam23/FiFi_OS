@@ -624,6 +624,15 @@ case "$target" in
             ( cd "$ext" &&
               /bin/fifi-user-exec "$target" --appimage-extract >/dev/null 2>&1 )
         fi
+        # Refresh the managed icon when an older installer chose another app's
+        # artwork. This also repairs existing installs without redownloading.
+        if [ -r /usr/share/fifi/app-icons.sh ]; then
+            . /usr/share/fifi/app-icons.sh
+            if icon=$(fifi_app_icon_path "$ext/squashfs-root"); then
+                icon_dest="$(dirname "$target")/$base.png"
+                cmp -s "$icon" "$icon_dest" || cp "$icon" "$icon_dest" 2>/dev/null || true
+            fi
+        fi
         export APP_NAME="$base"
         launch_dir "$ext/squashfs-root" "$@"
         ;;

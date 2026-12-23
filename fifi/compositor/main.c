@@ -152,6 +152,7 @@ int   input_get_control_fds(int *buf, int maxn);
 int   keyboard_try_getchar(void);
 void  keyboard_clear_state(void);
 void  mouse_get_state(int32_t *x, int32_t *y, bool *lbtn, bool *rbtn);
+bool  input_take_pointer_button(int32_t *x, int32_t *y, bool *lbtn, bool *rbtn);
 void  input_consume_relative_motion(double *dx, double *dy,
                                     double *dx_unaccel, double *dy_unaccel);
 bool  input_consume_pointer_unlock_request(void);
@@ -914,6 +915,7 @@ int main(void) {
             int32_t mcx, mcy; bool mlb, mrb;
             double rel_dx, rel_dy, rel_dx_unaccel, rel_dy_unaccel;
             mouse_get_state(&mcx, &mcy, &mlb, &mrb);
+            input_take_pointer_button(&mcx, &mcy, &mlb, &mrb);
             input_consume_relative_motion(&rel_dx, &rel_dy,
                                           &rel_dx_unaccel, &rel_dy_unaccel);
             had_input = mcx != routed_x || mcy != routed_y ||

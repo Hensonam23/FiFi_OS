@@ -23,6 +23,16 @@ gcc -std=c11 -O2 -D_GNU_SOURCE -ffunction-sections -fdata-sections \
     -I"$ROOT/fifi/platform/linux/include" -I"$ROOT/kernel/include" \
     $(pkg-config --cflags libinput) "$ROOT/test/input/mute-key.c" \
     -Wl,--gc-sections -o "$TMP/mute-key"
+gcc -std=c11 -O2 -D_GNU_SOURCE -ffunction-sections -fdata-sections \
+    -I"$ROOT/fifi/platform/linux/include" -I"$ROOT/kernel/include" \
+    -I"$ROOT/kernel/src" "$ROOT/test/input/gui-click.c" \
+    -Wl,--gc-sections -o "$TMP/gui-click"
+gcc -std=c11 -O2 -D_GNU_SOURCE -ffunction-sections -fdata-sections \
+    -I"$ROOT/fifi/platform/linux/include" -I"$ROOT/kernel/include" \
+    $(pkg-config --cflags libinput) "$ROOT/test/input/pointer-buttons.c" \
+    -Wl,--gc-sections -o "$TMP/pointer-buttons"
+"$TMP/pointer-buttons"
+"$TMP/gui-click"
 "$TMP/mute-key"
 gcc -std=c11 -O2 -D_GNU_SOURCE -ffunction-sections -fdata-sections \
     -I"$ROOT/kernel/include" "$ROOT/test/input/audio-mute.c" \

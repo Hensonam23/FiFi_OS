@@ -121,34 +121,12 @@ else
     echo "privilege-drop launcher missing; AppImage extraction skipped" >&2
 fi
 
-# App icon: AppImages carry their logo as squashfs-root/.DirIcon, but some ship
-# a tiny placeholder there (LibreOffice's is 1.3KB), so also scan the top level
-# and the hicolor icon dirs and keep the LARGEST PNG. The existing icon competes
-# too, so a good icon is never downgraded, but a placeholder gets replaced on
-# the next install/update.
+# Respect the root desktop entry's Icon identity and its matching high-resolution
+# variants. File size cannot distinguish a suite icon from Writer/Math/etc.
 icon_png="$APPS/$name.png"
-if [ -d "$ext/squashfs-root" ]; then
-    best=""; bestsz=0
-    if [ -f "$icon_png" ]; then best="$icon_png"; bestsz=$(wc -c < "$icon_png"); fi
-    for f in "$ext/squashfs-root/.DirIcon" \
-             "$ext/squashfs-root"/*.png \
-             "$ext/squashfs-root"/usr/share/icons/hicolor/512x512/apps/*.png \
-             "$ext/squashfs-root"/usr/share/icons/hicolor/256x256/apps/*.png \
-             "$ext/squashfs-root"/usr/share/icons/hicolor/128x128/apps/*.png; do
-        # resolve (possibly chained) symlinks inside the extracted tree
-        n=0
-        while [ -h "$f" ] && [ $n -lt 5 ]; do
-            tgt=$(readlink "$f")
-            case "$tgt" in /*) f="$tgt";; *) f="$(dirname "$f")/$tgt";; esac
-            n=$((n+1))
-        done
-        [ -f "$f" ] || continue
-        sz=$(wc -c < "$f")
-        [ "$sz" -gt "$bestsz" ] && { best="$f"; bestsz=$sz; }
-    done
-    if [ -n "$best" ] && [ "$best" != "$icon_png" ]; then
-        cp "$best" "$icon_png" 2>/dev/null || true
-    fi
+. /usr/share/fifi/app-icons.sh
+if best=$(fifi_app_icon_path "$ext/squashfs-root"); then
+    cmp -s "$best" "$icon_png" || cp "$best" "$icon_png" 2>/dev/null || true
 fi
 
 # Per-app launcher: everything runs through fifi-run (shared runtime, uniform

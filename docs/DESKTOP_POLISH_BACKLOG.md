@@ -1,13 +1,14 @@
 # Desktop polish and hardware follow-up
 
-Updated December 22, 2026 after testing V1.028 on the Lenovo Legion at
+Updated December 22, 2026 while testing V1.030 on the Lenovo Legion at
 2560x1600, 240 Hz. This is a work queue, not a list of completed features.
 
 ## Fix first
 
 | Priority | Finding and evidence | Required result | Validation |
 | --- | --- | --- | --- |
-| P1 | Mute now works, including hardware switches and exact restore, and Aaron verified the physical key. The tray still shows the ordinary speaker mark and `0%` while muted. | Persistent, distinct muted state in the tray and volume popup, with a direct mute/unmute control. | Physical key, popup, Settings adjustment, and application focus all agree. |
+| P1 | YouTube playback failed again at 48 seconds in the normal persistent profile. Previous successful playback did not establish a lasting fix. | Repeated full-length playback across browser restarts, with the user's privacy settings retained. | Capture the player failure and media state; repeat with standard filter updates and blocking enabled. Keep this open until the cause is established. |
+| P1 | Short clicks could disappear from application state polling, or be handled twice by the shell's live-state/deferred-click paths. Large native window frames also waited through a poll/render cycle after each partial socket read. | Preserve ordered button edges and process each shell press once; drain available frame data with a bounded work budget. | V1.030 adds regression tests and real-laptop short-click checks. Continue measuring visible response times under video/AI load; do not equate event delivery with smooth presentation. |
 | P1 | The remaining settings/hardware audit is still open in README. Previous font-picker and Wi-Fi failures need repeated real-hardware checks. | Every visible control has a working action, visible pending/error state, and a measured response time. | Cold/open/scroll font picker while video/AI runs; repeated Wi-Fi scans; reconnect; brightness; suspend/resume; audio device changes. |
 | P1 | The 14B model's first CPU turn in Play took about 68 seconds; cached processing was faster. Actual terminal/profile-switch test. | Preserve gaming GPU availability while making helper latency clear and reducing avoidable prompt/startup work. | Measure cold and warm requests in each profile; evaluate shorter prompts or an optional lighter model without silently replacing the selected model. |
 
@@ -48,6 +49,16 @@ Updated December 22, 2026 after testing V1.028 on the Lenovo Legion at
 
 ## Verified milestones to preserve
 
+- V1.030 prototype: fullscreen YouTube hides both panels and their hit regions,
+  including bottom-edge hover. A 20 ms click opened the player's settings;
+  raising native Settings restored the dock. Stacking/minimize/close paths have
+  regression coverage. Native X11 game fullscreen still needs hardware testing.
+- V1.030 prototype: the tray has a persistent muted indicator and a direct
+  Mute/Unmute popup button. Physical-key-code mute followed by popup unmute
+  restored every tested raw gain and playback switch exactly on the laptop.
+- Application icons follow the publisher's desktop-entry identity and matching
+  PNG resolution. Existing AppImages repair their managed icon on next launch;
+  the laptop's LibreOffice shortcut now uses the suite icon instead of Math.
 - Hardware cursor and touchpad behavior previously confirmed smooth by Aaron.
 - V1.028 installed in slot A and confirmed; warm restart through `/bin/reboot`
   reconnected successfully. BusyBox SSH's unqualified `reboot` bypasses that
@@ -60,10 +71,11 @@ Updated December 22, 2026 after testing V1.028 on the Lenovo Legion at
   window controls and real app icons appear in the dock.
 - General starts the resident AI on NVIDIA; Play releases its GPU allocation
   after an active answer completes. The actual top-bar transition was tested.
-- YouTube normal-window tests passed the previous 44-second failure point in
+- Earlier YouTube normal-window tests passed the previous 44-second failure point in
   the existing profile without clearing its cookies. The 10:34 postboot video
   reached its normal end with no media-decoder errors. V1.028 clean CI passed
-  both the build/security and boot/fallback jobs.
+  both the build/security and boot/fallback jobs. Playback subsequently regressed;
+  the earlier completion is historical evidence, not a current stability claim.
 
 Keep evidence and unfinished work current in `build-linux/SESSION_HANDOFF.md`.
 Only move README roadmap checkboxes when the stated behavior has been tested.

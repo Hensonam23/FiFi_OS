@@ -279,6 +279,7 @@ uint64_t g_vol_tray_w      = 0;
 uint64_t g_vol_pop_x       = 0;
 uint64_t g_vol_pop_y       = 0;
 uint64_t g_vol_pop_h       = 0;
+uint64_t g_vol_pop_mute_x, g_vol_pop_mute_y, g_vol_pop_mute_w, g_vol_pop_mute_h;
 uint64_t g_vol_pop_minus_x = 0;
 uint64_t g_vol_pop_plus_x  = 0;
 uint64_t g_vol_pop_btn_y   = 0;
@@ -829,7 +830,32 @@ static void desk_icon_launch(int idx, bool force) {
         gui_spawn_app_with_arg("/bin/fifi-editor", ipath);
 }
 
-/* ── File browser context menu executor (shared by keyboard + mouse) ── */
+/* Each GUI tick owns one queued press. Handlers may acknowledge that press,
+ * but must never drain a later independent click from the input queue. Pointer
+ * polling publishes button state before deferred clicks reach the GUI queue. */
+static bool g_tick_click_pending;
+static int32_t g_tick_click_x, g_tick_click_y;
+static bool gui_begin_tick_click(void) {
+    g_tick_click_pending = mouse_consume_click(&g_tick_click_x, &g_tick_click_y);
+    return g_tick_click_pending;
+}
+static bool gui_consume_tick_click(int32_t *x, int32_t *y) {
+    if (!g_tick_click_pending) return false;
+    if (x) *x = g_tick_click_x;
+    if (y) *y = g_tick_click_y;
+    g_tick_click_pending = false;
+    return true;
+}
+
+static void gui_toggle_audio_mute(void) {
+    bool muted = hda_toggle_mute();
+    redraw_status_cluster();
+    char message[32];
+    if (muted) snprintf(message, sizeof message, "Muted");
+    else snprintf(message, sizeof message, "Volume: %d%%", hda_get_volume());
+    gui_toast_extern(message, 0x0060a0e0u);
+    if (g_vol_popup_open) vol_popup_draw();
+}
 
 void gui_on_tick(void) {
     g_gui_tick++;
@@ -915,14 +941,26 @@ void gui_on_tick(void) {
     bool lbtn, rbtn;
     mouse_get_state(&mx, &my, &lbtn, &rbtn);
 
-    bool btn_pressed  = lbtn && !g_prev_lbtn;
+    bool btn_pressed  = gui_begin_tick_click();
     bool btn_released = !lbtn && g_prev_lbtn;
     g_prev_lbtn = lbtn;
 
     /* Top status-bar auto-reveal: while a window is maximized the top bar is hidden
      * (the window fills to the top edge). Reveal it when the cursor touches the very
      * top edge; keep it up while the cursor stays over the bar; hide once it leaves. */
-    if (g_theme.statusbar && !statusbar_bottom() && any_window_maximized()) {
+    bool fullscreen = gui_fullscreen_active();
+    static bool was_fullscreen;
+    if (fullscreen != was_fullscreen) {
+        was_fullscreen = fullscreen;
+        g_statusbar_reveal = false;
+        g_panel_revealed = false;
+        g_vol_popup_open = false;
+        g_cal_popup_open = false;
+        g_launcher_open = false;
+        g_tray_hover = -1;
+        full_redraw();
+    }
+    if (!fullscreen && g_theme.statusbar && !statusbar_bottom() && any_window_maximized()) {
         bool want = g_statusbar_reveal ? ((uint64_t)my < STATUS_H) : (my <= 2);
         if (want != g_statusbar_reveal) { g_statusbar_reveal = want; full_redraw(); }
     } else if (g_statusbar_reveal) {
@@ -934,16 +972,7 @@ void gui_on_tick(void) {
     bool rbtn_pressed = mouse_consume_rclick(&rcx, &rcy);
     if (rbtn_pressed) { mx = rcx; my = rcy; }
 
-    /* Synthetic click from mouse_click()/mclick: lbtn stays false so btn_pressed
-     * won't fire — consume it here and treat it as a real press. */
-    if (!btn_pressed) {
-        int32_t sx, sy;
-        if (mouse_consume_click(&sx, &sy)) {
-            btn_pressed = true;
-            mx = sx;
-            my = sy;
-        }
-    }
+    if (btn_pressed) { mx = g_tick_click_x; my = g_tick_click_y; }
 
     /* ── Desktop icon drag in progress (precedes all other handlers) ────── */
     if (g_icon_drag >= 0 && g_desk_icons[g_icon_drag].active) {
@@ -973,7 +1002,7 @@ void gui_on_tick(void) {
             g_icon_drag = -1;
             g_icon_dragging = false;
             full_redraw();
-            int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
             return;
         }
         int32_t adx = mx - g_icon_press_x, ady = my - g_icon_press_y;
@@ -1002,7 +1031,7 @@ void gui_on_tick(void) {
         g_icon_props_open = false;
         menu_glass_invalidate();
         full_redraw();
-        int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+        int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
         return;
     }
 
@@ -1039,7 +1068,7 @@ void gui_on_tick(void) {
             }
             menu_glass_invalidate();
             full_redraw();
-            int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
             return;
         }
     }
@@ -1072,7 +1101,7 @@ void gui_on_tick(void) {
         if (reveal != g_panel_revealed) { g_panel_revealed = reveal; full_redraw(); }
     }
     /* "in the panel strip", edge-aware and (when auto-hiding) only while shown. */
-    bool in_panel = (!g_theme.panel_autohide || g_panel_revealed) && in_strip;
+    bool in_panel = !fullscreen && (!g_theme.panel_autohide || g_panel_revealed) && in_strip;
 
     /* ── Taskbar favorite drag-to-reorder / click-to-launch ──────────────
      * A left-press on a favorite records it (g_fav_drag_idx) and defers the
@@ -1482,12 +1511,7 @@ void gui_on_tick(void) {
                     continue;
                 }
                 if ((uint8_t)ch == KEY_AUDIO_MUTE) {
-                    bool muted = hda_toggle_mute();
-                    redraw_status_cluster();
-                    char message[32];
-                    if (muted) snprintf(message, sizeof message, "Muted");
-                    else snprintf(message, sizeof message, "Volume: %d%%", hda_get_volume());
-                    gui_toast_extern(message, 0x0060a0e0u);
+                    gui_toggle_audio_mute();
                     if (g_wins[2].active && g_wins[2].state != WIN_HIDDEN) tick_redraw();
                     continue;
                 }
@@ -3140,7 +3164,7 @@ void gui_on_tick(void) {
     }
 
     /* ── Horizon bar clicks: profiles, search, and every status item ── */
-    if (btn_pressed && g_theme.statusbar) {
+    if (btn_pressed && !fullscreen && g_theme.statusbar) {
         int status_item = tray_item_at(mx, my);
         if (status_item == TRAY_VOL) {
             g_launcher_open = false; g_launcher_hover = -1;
@@ -3149,7 +3173,7 @@ void gui_on_tick(void) {
             popup_glass_invalidate();
             if (g_vol_popup_open) { full_redraw(); vol_popup_draw(); }
             else full_redraw();
-            int32_t cx, cy; mouse_consume_click(&cx, &cy);
+            int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
             return;
         }
         if (status_item == TRAY_CLK) {
@@ -3165,7 +3189,7 @@ void gui_on_tick(void) {
                 g_cal_pick_open = false;
                 full_redraw(); cal_popup_draw();
             } else full_redraw();
-            int32_t cx, cy; mouse_consume_click(&cx, &cy);
+            int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
             return;
         }
         if (status_item == TRAY_NET || status_item == TRAY_BATT ||
@@ -3184,7 +3208,7 @@ void gui_on_tick(void) {
                 gui_spawn_app_with_arg("/bin/fifi-settings", "system");
             }
             full_redraw();
-            int32_t cx, cy; mouse_consume_click(&cx, &cy);
+            int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
             return;
         }
         if (g_bar_brand_w > 0u &&
@@ -3200,7 +3224,7 @@ void gui_on_tick(void) {
             popup_glass_invalidate();
             full_redraw();
             if (g_launcher_open) launcher_draw();
-            int32_t cx, cy; mouse_consume_click(&cx, &cy);
+            int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
             return;
         }
         if ((uint64_t)my >= g_intent_y && (uint64_t)my < g_intent_y + g_intent_h) {
@@ -3209,7 +3233,7 @@ void gui_on_tick(void) {
                     (uint64_t)mx < g_intent_x[i] + g_intent_w[i]) {
                     extern void system_profile_set(int profile);
                     system_profile_set(i);
-                    int32_t cx, cy; mouse_consume_click(&cx, &cy);
+                    int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
                     full_redraw();
                     return;
                 }
@@ -3221,7 +3245,7 @@ void gui_on_tick(void) {
             g_cal_popup_open = false; g_vol_popup_open = false;
             g_launcher_open = true; g_launcher_top = true; g_launcher_hover = -1;
             launcher_open_reset(); taskbar_draw(); full_redraw(); launcher_draw();
-            int32_t cx, cy; mouse_consume_click(&cx, &cy);
+            int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
             return;
         }
     }
@@ -3250,7 +3274,7 @@ void gui_on_tick(void) {
             } else {
                 full_redraw();
             }
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         }
 
@@ -3269,7 +3293,7 @@ void gui_on_tick(void) {
             } else {
                 full_redraw();
             }
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         }
 
@@ -3294,7 +3318,7 @@ void gui_on_tick(void) {
             } else {
                 full_redraw();
             }
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         }
 
@@ -3320,7 +3344,7 @@ void gui_on_tick(void) {
                     g_fav_press_x     = mx;
                     g_fav_drag_active = false;
                 }
-                mouse_consume_click(&cx, &cy);
+                gui_consume_tick_click(&cx, &cy);
                 return;
             }
 
@@ -3359,7 +3383,7 @@ void gui_on_tick(void) {
 #endif
         }
 
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -3425,7 +3449,7 @@ void gui_on_tick(void) {
             g_txt_ctx_open = false;
             full_redraw();
         }
-        int32_t ccx, ccy; mouse_consume_click(&ccx, &ccy);
+        int32_t ccx, ccy; gui_consume_tick_click(&ccx, &ccy);
         return;
     } else if (g_txt_ctx_open && (btn_pressed || rbtn_pressed)) {
         g_txt_ctx_open = false;
@@ -3477,7 +3501,7 @@ void gui_on_tick(void) {
                 g_txt_ctx_open = true;
                 g_txt_ctx_hover = -1;
                 txt_ctx_draw();
-                int32_t ccx, ccy; mouse_consume_click(&ccx, &ccy);
+                int32_t ccx, ccy; gui_consume_tick_click(&ccx, &ccy);
                 return;
             }
         }
@@ -3500,7 +3524,7 @@ void gui_on_tick(void) {
                                ridx >= 0 && w->fb.is_dir[ridx],
                                mx, my);
                 int32_t ccx, ccy;
-                mouse_consume_click(&ccx, &ccy);
+                gui_consume_tick_click(&ccx, &ccy);
                 return;
             }
         }
@@ -3534,7 +3558,7 @@ void gui_on_tick(void) {
                 desk_icon_launch(new_hov, false);
             }
             full_redraw();
-            int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
         }
         /* Right-click on a desktop icon opens its context menu (Open,
          * Properties, Remove) instead of deleting it outright. */
@@ -3548,7 +3572,7 @@ void gui_on_tick(void) {
             g_icon_props_open = false;
             menu_glass_invalidate();
             full_redraw();
-            int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
             return;
         }
     }
@@ -3564,7 +3588,7 @@ void gui_on_tick(void) {
             g_launcher_hover = -1;
         }
         full_redraw();
-        int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+        int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
         return;
     }
 
@@ -3576,12 +3600,12 @@ void gui_on_tick(void) {
             gui_fav_save();
             gui_toast("Unpinned", 0x0060a0e0u);
             full_redraw();
-            int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
             return;
         } else if (fi >= 0) {
             gui_toast("Built-in app", 0x00708090u);
             full_redraw();
-            int32_t _cx, _cy; mouse_consume_click(&_cx, &_cy);
+            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
             return;
         }
     }
@@ -3645,7 +3669,7 @@ void gui_on_tick(void) {
         int32_t hcx, hcy;
         g_help_open = false;
         full_redraw();
-        mouse_consume_click(&hcx, &hcy);
+        gui_consume_tick_click(&hcx, &hcy);
         return;
     }
 
@@ -3658,7 +3682,7 @@ void gui_on_tick(void) {
         g_launchctx_row = -1; g_launchctx_hover = -1;
         if (it >= 0) { g_launcher_open = false; g_launcher_hover = -1; }
         full_redraw();
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -3667,14 +3691,14 @@ void gui_on_tick(void) {
         int32_t cx, cy;
         /* Click inside the search box: keep the menu open (it's always the focus). */
         if (launcher_in_search(mx, my)) {
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         }
         int row = launcher_hit_row(mx, my);
         if (row >= 0) {
             g_launcher_open = false; g_launcher_hover = -1;
             launcher_do_launch(row);
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         }
         /* Click anywhere else in the panel (header padding) — keep open; outside — close. */
@@ -3682,7 +3706,7 @@ void gui_on_tick(void) {
         uint64_t w = launcher_panel_w(), ph = launcher_panel_h();
         bool in_panel = ((uint64_t)mx >= lx && (uint64_t)mx < lx + w &&
                          (uint64_t)my >= ly && (uint64_t)my < ly + ph);
-        if (in_panel) { mouse_consume_click(&cx, &cy); return; }
+        if (in_panel) { gui_consume_tick_click(&cx, &cy); return; }
         g_launcher_open = false; g_launcher_hover = -1;
         full_redraw();
         /* fall through to window hit test */
@@ -3696,6 +3720,14 @@ void gui_on_tick(void) {
                        (uint64_t)my >= g_vol_pop_y &&
                        (uint64_t)my <  g_vol_pop_y + g_vol_pop_h);
         if (inside) {
+            if ((uint64_t)mx >= g_vol_pop_mute_x &&
+                (uint64_t)mx < g_vol_pop_mute_x + g_vol_pop_mute_w &&
+                (uint64_t)my >= g_vol_pop_mute_y &&
+                (uint64_t)my < g_vol_pop_mute_y + g_vol_pop_mute_h) {
+                gui_toggle_audio_mute();
+                gui_consume_tick_click(&cx, &cy);
+                return;
+            }
             /* [−] button */
             if (g_vol_pop_btn_w > 0u &&
                 (uint64_t)mx >= g_vol_pop_minus_x &&
@@ -3720,6 +3752,8 @@ void gui_on_tick(void) {
                 redraw_status_cluster();
             /* Slider track — click sets volume proportionally */
             } else if (g_vol_pop_slid_w > 0u &&
+                (uint64_t)my >= g_vol_pop_btn_y &&
+                (uint64_t)my < g_vol_pop_btn_y + g_vol_pop_btn_h &&
                 (uint64_t)mx >= g_vol_pop_slid_x &&
                 (uint64_t)mx <  g_vol_pop_slid_x + g_vol_pop_slid_w) {
                 uint64_t rel = (uint64_t)mx - g_vol_pop_slid_x;
@@ -3730,12 +3764,12 @@ void gui_on_tick(void) {
                 vol_popup_draw();
                 redraw_status_cluster();
             }
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         } else {
             /* Click outside popup — close it */
             g_vol_popup_open = false;
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             full_redraw();
             return;
         }
@@ -3748,7 +3782,7 @@ void gui_on_tick(void) {
                        (uint64_t)my >= g_cal_pop_y && (uint64_t)my < g_cal_pop_y + g_cal_pop_h);
         if (!inside) {
             g_cal_popup_open = false;
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             full_redraw();
             return;
         }
@@ -3756,25 +3790,25 @@ void gui_on_tick(void) {
         /* prev / next month arrows (header row) */
         if (in_arrow_row && (uint64_t)mx >= g_cal_prev_bx && (uint64_t)mx < g_cal_prev_bx + g_cal_arrow_bw) {
             if (--g_cal_view_mon < 1) { g_cal_view_mon = 12; g_cal_view_year--; }
-            cal_popup_draw(); mouse_consume_click(&cx, &cy); return;
+            cal_popup_draw(); gui_consume_tick_click(&cx, &cy); return;
         }
         if (in_arrow_row && (uint64_t)mx >= g_cal_next_bx && (uint64_t)mx < g_cal_next_bx + g_cal_arrow_bw) {
             if (++g_cal_view_mon > 12) { g_cal_view_mon = 1; g_cal_view_year++; }
-            cal_popup_draw(); mouse_consume_click(&cx, &cy); return;
+            cal_popup_draw(); gui_consume_tick_click(&cx, &cy); return;
         }
         /* click month/year label → toggle picker */
         if (in_arrow_row && (uint64_t)mx >= g_cal_hdr_bx && (uint64_t)mx < g_cal_hdr_bx + g_cal_hdr_bw) {
             g_cal_pick_open = !g_cal_pick_open;
-            full_redraw(); cal_popup_draw(); mouse_consume_click(&cx, &cy); return;
+            full_redraw(); cal_popup_draw(); gui_consume_tick_click(&cx, &cy); return;
         }
         /* picker: year steppers + month grid */
         if (g_cal_pick_open) {
             bool in_yr_row = ((uint64_t)my >= g_cal_yr_by && (uint64_t)my < g_cal_yr_by + g_cal_yr_bh);
             if (in_yr_row && (uint64_t)mx >= g_cal_yr_prev_bx && (uint64_t)mx < g_cal_yr_prev_bx + g_cal_yr_bw) {
-                g_cal_view_year--; cal_popup_draw(); mouse_consume_click(&cx, &cy); return;
+                g_cal_view_year--; cal_popup_draw(); gui_consume_tick_click(&cx, &cy); return;
             }
             if (in_yr_row && (uint64_t)mx >= g_cal_yr_next_bx && (uint64_t)mx < g_cal_yr_next_bx + g_cal_yr_bw) {
-                g_cal_view_year++; cal_popup_draw(); mouse_consume_click(&cx, &cy); return;
+                g_cal_view_year++; cal_popup_draw(); gui_consume_tick_click(&cx, &cy); return;
             }
             if (g_cal_mcell_w > 0u && g_cal_mcell_h > 0u &&
                 (uint64_t)mx >= g_cal_mgrid_x && (uint64_t)mx < g_cal_mgrid_x + 3u * g_cal_mcell_w &&
@@ -3787,10 +3821,10 @@ void gui_on_tick(void) {
                     g_cal_pick_open = false;
                     full_redraw(); cal_popup_draw();
                 }
-                mouse_consume_click(&cx, &cy); return;
+                gui_consume_tick_click(&cx, &cy); return;
             }
         }
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -3809,7 +3843,7 @@ void gui_on_tick(void) {
                 fb_ctx_run(item);
             }
         }
-        mouse_consume_click(&cx2, &cy2);
+        gui_consume_tick_click(&cx2, &cy2);
         if (inside) return;
         full_redraw();
         /* fall through to window hit test */
@@ -3857,7 +3891,7 @@ void gui_on_tick(void) {
             } else {
                 full_redraw();
             }
-            mouse_consume_click(&cx, &cy);
+            gui_consume_tick_click(&cx, &cy);
             return;
         }
         full_redraw();
@@ -3878,7 +3912,7 @@ void gui_on_tick(void) {
                 fb_on_motion(_cw, mx, my);
             }
             int32_t _cx, _cy;
-            mouse_consume_click(&_cx, &_cy);
+            gui_consume_tick_click(&_cx, &_cy);
             return;
         }
     }
@@ -3900,7 +3934,7 @@ void gui_on_tick(void) {
             }
         }
         int32_t cx, cy;
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -3947,7 +3981,7 @@ void gui_on_tick(void) {
             }
         }
         int32_t cx, cy;
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -4023,7 +4057,7 @@ void gui_on_tick(void) {
             }
         }
         int32_t cx, cy;
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -4038,7 +4072,7 @@ void gui_on_tick(void) {
             win_do_resize(w, mx, my);
         }
         int32_t cx, cy;
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -4096,7 +4130,7 @@ void gui_on_tick(void) {
             }
         }
         int32_t cx, cy;
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
         return;
     }
 
@@ -4617,7 +4651,7 @@ void gui_on_tick(void) {
                         } else {
                             win_draw_chrome(w, false); settings_render(w);
                         }
-                        mouse_consume_click(&(int32_t){0}, &(int32_t){0});
+                        gui_consume_tick_click(&(int32_t){0}, &(int32_t){0});
                         goto settings_click_done;
                     }
                     /* Scrollbar click/drag */
@@ -4646,7 +4680,7 @@ void gui_on_tick(void) {
                                 g_settings_scroll = _ns;
                                 win_draw_chrome(w, false); settings_render(w);
                             }
-                            mouse_consume_click(&(int32_t){0}, &(int32_t){0});
+                            gui_consume_tick_click(&(int32_t){0}, &(int32_t){0});
                             goto settings_click_done;
                         }
                     }
@@ -4664,7 +4698,7 @@ void gui_on_tick(void) {
                             if (g_font_dd_scroll < 0) g_font_dd_scroll = 0;
                         }
                         win_draw_chrome(w, false); settings_render(w);
-                        mouse_consume_click(&(int32_t){0}, &(int32_t){0});
+                        gui_consume_tick_click(&(int32_t){0}, &(int32_t){0});
                         goto settings_click_done;
                     }
                     /* Font size combo → toggle the size dropdown */
@@ -4682,7 +4716,7 @@ void gui_on_tick(void) {
                             if (g_font_dd_scroll < 0) g_font_dd_scroll = 0;
                         }
                         win_draw_chrome(w, false); settings_render(w);
-                        mouse_consume_click(&(int32_t){0}, &(int32_t){0});
+                        gui_consume_tick_click(&(int32_t){0}, &(int32_t){0});
                         goto settings_click_done;
                     }
                     /* Accent colour swatches (16 presets across 2 rows) */
@@ -4900,7 +4934,7 @@ void gui_on_tick(void) {
         }
         (void)hit_any;
         int32_t cx, cy;
-        mouse_consume_click(&cx, &cy);
+        gui_consume_tick_click(&cx, &cy);
     }
 
     /* ── Inertial scroll tick ── */

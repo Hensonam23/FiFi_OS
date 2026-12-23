@@ -84,6 +84,21 @@ int main(void) {
     wl_surface_t *main = window(office, 20, 3);
     wl_surface_t *other_document = window(office, 30, 1);
     wl_surface_t *web = window(browser, 20, 2); /* IDs are per connection. */
+    assert(!wayland_fullscreen_visible());
+    web->fullscreen = true;
+    assert(!wayland_fullscreen_visible()); /* a window above the video */
+    web->z = 4;
+    assert(wayland_fullscreen_visible());
+    web->minimized = true; assert(!wayland_fullscreen_visible());
+    web->minimized = false;
+    web->mapped = false; assert(!wayland_fullscreen_visible());
+    web->mapped = true;
+    web->pending_destroy = true; assert(!wayland_fullscreen_visible());
+    web->pending_destroy = false;
+    g_wl_minimized = true; assert(!wayland_fullscreen_visible());
+    g_wl_minimized = false;
+    assert(wayland_fullscreen_visible());
+    web->fullscreen = false; web->z = 2;
     wl_surface_t *content = calloc(1, sizeof *content);
     assert(content);
     content->surface_id = 100; content->is_subsurface = true;

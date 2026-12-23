@@ -244,6 +244,8 @@ void hda_set_volume(int v) {
 
 /* Mute every playback switch, preserving each channel's exact prior state.
  * Volume zero also covers devices that expose no hardware mute switch. */
+bool hda_is_muted(void) { return g_muted; }
+
 bool hda_toggle_mute(void) {
     if (g_muted) {
         hda_set_volume(g_unmuted_volume);

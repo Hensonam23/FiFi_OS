@@ -150,7 +150,9 @@ def click():
         command("input-send-event", {"events": [
             {"type": "btn", "data": {"down": down, "button": "left"}}
         ]})
-        time.sleep(0.15)
+        # Short physical presses must survive a complete slow render cycle;
+        # applications must receive both edges and the shell only one click.
+        time.sleep(0.02 if down else 0.15)
 
 
 def capture(path, delay=0.5):

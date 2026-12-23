@@ -23,14 +23,16 @@ int main(void) {
     g_mute_switch_count = 1;
     g_mute_switches[0].id.numid = 2; g_mute_switches[0].count = 2;
     assert(hda_toggle_mute());
+    assert(hda_is_muted());
     assert(mixer_volume == 0 && mixer_switch[0] == 0 && mixer_switch[1] == 0);
     hda_refresh_volume(); assert(hda_get_volume() == 0);
     assert(!hda_toggle_mute());
+    assert(!hda_is_muted());
     assert(hda_get_volume() == 79 && mixer_volume == 79);
     assert(mixer_switch[0] == 1 && mixer_switch[1] == 0);
     assert(hda_toggle_mute());
     hda_set_volume(84); /* Adjusting volume restores the prior speaker switches. */
-    assert(!g_muted && mixer_volume == 84 && mixer_switch[0] == 1 && mixer_switch[1] == 0);
+    assert(!hda_is_muted() && mixer_volume == 84 && mixer_switch[0] == 1 && mixer_switch[1] == 0);
     g_mute_switch_count = 0;
     assert(hda_toggle_mute() && mixer_volume == 0);
     assert(!hda_toggle_mute() && mixer_volume == 84);

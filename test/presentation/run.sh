@@ -26,6 +26,10 @@ gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
     -ffunction-sections -fdata-sections "$ROOT/test/presentation/dock_windows.c" \
     -Wl,--gc-sections -o "$TMP/dock-windows"
 "$TMP/dock-windows"
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
+    -ffunction-sections -fdata-sections "$ROOT/test/presentation/ipc_frames.c" \
+    -Wl,--gc-sections -o "$TMP/ipc-frames"
+"$TMP/ipc-frames"
 gcc "${common[@]}" -ffunction-sections -fdata-sections \
     "$ROOT/test/presentation/alpha_layer.c" -Wl,--gc-sections -o "$TMP/alpha-layer"
 "$TMP/alpha-layer"
@@ -52,6 +56,10 @@ gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
     -ffunction-sections -fdata-sections \
     "$ROOT/test/presentation/window_controls.c" -Wl,--gc-sections \
     -o "$TMP/window-controls"
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
+    -ffunction-sections -fdata-sections "$ROOT/test/presentation/fullscreen_panels.c" \
+    -Wl,--gc-sections -o "$TMP/fullscreen-panels"
+"$TMP/fullscreen-panels"
 "$TMP/window-controls"
 
 grep -Fq 'DRM_IOCTL_MODE_PAGE_FLIP' "$ROOT/fifi/platform/linux/drm.c"
@@ -90,3 +98,5 @@ echo "[presentation-test] every visible Horizon-bar control has a real action"
 echo "[presentation-test] terminal output reflows into wider windows"
 echo "[presentation-test] fullscreen X11 games keep the XWayland surface visible"
 echo "[presentation-test] PASS"
+
+bash "$ROOT/test/presentation/app_icon_identity.sh"

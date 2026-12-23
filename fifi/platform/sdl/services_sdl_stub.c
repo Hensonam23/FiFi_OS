@@ -12,6 +12,7 @@ bool     ipc_any_maximized(void)                { return false; }
 
 bool     wayland_any_mapped(void)               { return false; }
 bool     wayland_any_maximized(void)            { return false; }
+bool     wayland_fullscreen_visible(void)        { return false; }
 bool     wayland_browser_present(void)          { return false; }
 bool     wayland_close_active(void)             { return false; }
 bool     wayland_covers(int32_t x, int32_t y)   { (void)x; (void)y; return false; }

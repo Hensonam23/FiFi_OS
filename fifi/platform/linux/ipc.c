@@ -479,11 +479,18 @@ static void ipc_disconnect_client(ipc_client_t *c) {
 
 /* ── Read available data from one client ─────────────────────────────────── */
 static void ipc_read_client(ipc_client_t *c) {
-    for (;;) {
+    /* A fullscreen frame spans many socket reads. Drain available chunks in
+     * this turn instead of waiting for another poll/render cycle per chunk.
+     * Bound work so a continuously writing client cannot starve input. */
+    size_t budget = 16u * 1024u * 1024u;
+    while (budget) {
         /* Phase 1: fill header */
         if (c->hdr_got < IPC_HDR_SZ) {
-            ssize_t n = read(c->fd, c->hdr + c->hdr_got, IPC_HDR_SZ - c->hdr_got);
+            size_t want = IPC_HDR_SZ - c->hdr_got;
+            if (want > budget) want = budget;
+            ssize_t n = read(c->fd, c->hdr + c->hdr_got, want);
             if (n <= 0) {
+                if (n < 0 && errno == EINTR) continue;
                 if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
                     /* Disconnected */
                     ipc_disconnect_client(c);
@@ -491,7 +498,8 @@ static void ipc_read_client(ipc_client_t *c) {
                 return;
             }
             c->hdr_got += (int)n;
-            if (c->hdr_got < IPC_HDR_SZ) return;
+            budget -= (size_t)n;
+            if (c->hdr_got < IPC_HDR_SZ) continue;
 
             /* Parse header */
             memcpy(&c->pld_len, c->hdr + 4, 4);
@@ -513,14 +521,19 @@ static void ipc_read_client(ipc_client_t *c) {
 
         /* Phase 2: fill payload */
         if (c->pld_len > 0 && c->pld_got < c->pld_len) {
-            ssize_t n = read(c->fd, c->payload + c->pld_got, c->pld_len - c->pld_got);
+            size_t want = c->pld_len - c->pld_got;
+            if (want > budget) want = budget;
+            if (!want) return;
+            ssize_t n = read(c->fd, c->payload + c->pld_got, want);
             if (n <= 0) {
+                if (n < 0 && errno == EINTR) continue;
                 if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
                     ipc_disconnect_client(c);
                 return;
             }
             c->pld_got += (uint32_t)n;
-            if (c->pld_got < c->pld_len) return;
+            budget -= (size_t)n;
+            if (c->pld_got < c->pld_len) continue;
         }
 
         /* Full message received */

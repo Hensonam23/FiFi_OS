@@ -3494,15 +3494,25 @@ void wayland_send_key(uint32_t evdev_key, uint32_t state) {
     wl_client_flush(fc);
 }
 
-/* Returns true if a Wayland surface has keyboard focus */
-/* True only while the focused surface is still alive and visible. Without the
- * validation, focus goes stale when the window is closed or the layer is
- * minimized (wayland_send_mouse stops being called, so it never recomputes) and
- * every keystroke gets eaten instead of reaching IPC apps like the App Store. */
-/* Whether any Wayland/XWayland toplevel is currently maximized + visible. The
- * kernel's any_window_maximized() uses it to auto-hide the top status bar. A
- * hidden XWayland root (flagged maximized but with no X app mapped) and a
- * minimized Wayland session do NOT count. */
+/* Only the frontmost mapped toplevel can hide the desktop panels. */
+bool wayland_fullscreen_visible(void) {
+    if (g_wl_minimized) return false;
+    wl_surface_t *front = NULL;
+    for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
+        if (!g_wl_clients[ci].active) continue;
+        for (int oi = 0; oi < g_wl_clients[ci].n_objs; oi++) {
+            wl_obj_t *o = &g_wl_clients[ci].objs[oi];
+            if (o->type != OBJ_SURFACE || !o->data) continue;
+            wl_surface_t *s = o->data;
+            if (!s->xdg_toplevel_id || s->is_popup || s->minimized ||
+                !s->mapped || s->pending_destroy || xwl_root_empty(s)) continue;
+            if (!front || s->z > front->z) front = s;
+        }
+    }
+    return front && front->fullscreen;
+}
+
+/* Hidden XWayland roots and minimized sessions do not reserve desktop space. */
 bool wayland_any_maximized(void) {
     if (g_wl_minimized) return false;
     for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {

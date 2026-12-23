@@ -143,6 +143,7 @@ bool taskbar_task_rect(int slot, uint64_t *x, uint64_t *y, uint64_t *w, uint64_t
     return *x + *w <= console_fb_width();
 }
 int taskbar_task_hit(int32_t x, int32_t y) {
+    if (gui_fullscreen_active()) return -1;
     if (x < 0 || y < 0 || (g_theme.panel_autohide && !g_panel_revealed)) return -1;
     for (int i = 0; i < taskbar_running_count(); i++) {
         uint64_t bx,by,w,h;
@@ -352,10 +353,13 @@ void taskbar_draw_tray(void) {
 
     /* Volume */
     int vol = hda_is_ready() ? hda_get_volume() : -1;
-    char vtxt[6]; int vi = 0;
+    char vtxt[12]; int vi = 0;
+    if (hda_is_muted()) { vtxt[vi++]='M'; vtxt[vi++]='u'; vtxt[vi++]='t'; vtxt[vi++]='e'; vtxt[vi++]='d'; }
+    else {
     if (vol < 0) { vtxt[vi++]='-'; vtxt[vi++]='-'; vtxt[vi++]='%'; }
     else if (vol >= 100) { vtxt[vi++]='1'; vtxt[vi++]='0'; vtxt[vi++]='0'; vtxt[vi++]='%'; }
     else { if (vol >= 10) vtxt[vi++]=(char)('0'+vol/10); vtxt[vi++]=(char)('0'+vol%10); vtxt[vi++]='%'; }
+    }
     vtxt[vi] = '\0';
     uint64_t vol_w = gui_text_width(vtxt);
 
@@ -508,6 +512,7 @@ static void tray_item_region(int id, uint64_t *x, uint64_t *w) {
 }
 
 int tray_item_at(int32_t mx, int32_t my) {
+    if (gui_fullscreen_active()) return TRAY_NONE;
     if (!g_theme.statusbar && g_theme.panel_autohide && !g_panel_revealed) return TRAY_NONE;
     if (!g_theme.statusbar && panel_is_vertical()) return TRAY_NONE;
     if (g_tray_hit_h == 0u || (uint64_t)my < g_tray_hit_y ||
@@ -547,7 +552,13 @@ static void tray_tip_text(int id, char *buf, int n) {
         unsigned long long totMB  = (unsigned long long)tp * 4096ull / 1048576ull;
         snprintf(buf, n, "Memory: %llu / %llu MB", usedMB, totMB);
         break; }
-    case TRAY_VOL: { int v = hda_is_ready() ? hda_get_volume() : -1; if (v < 0) snprintf(buf, n, "Volume: n/a"); else snprintf(buf, n, "Volume: %d%%", v); break; }
+    case TRAY_VOL: {
+        int v = hda_is_ready() ? hda_get_volume() : -1;
+        if (hda_is_muted()) snprintf(buf, n, "Muted");
+        else if (v < 0) snprintf(buf, n, "Volume: n/a");
+        else snprintf(buf, n, "Volume: %d%%", v);
+        break;
+    }
     case TRAY_CLK: {
         uint8_t d = 1, mo = 1; uint16_t y = 2026; rtc_get_date(&d, &mo, &y);
         static const char *wd[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
@@ -822,6 +833,7 @@ void taskbar_draw_vertical(void) {
 }
 
 int favbar_hit(int32_t mx, int32_t my) {
+    if (gui_fullscreen_active()) return -1;
     if (g_theme.panel_autohide && !g_panel_revealed) return -1;   /* hidden panel: not clickable */
     if (panel_is_vertical()) {
         uint64_t px = panel_x(), thick = TASKBAR_H;
@@ -846,6 +858,7 @@ int favbar_hit(int32_t mx, int32_t my) {
 }
 
 void taskbar_draw(void) {
+    if (gui_fullscreen_active()) return;
     /* Auto-hide: when enabled and not currently revealed, draw nothing — the
      * panel floats over the (full-size) windows only while revealed. */
     if (g_theme.panel_autohide && !g_panel_revealed) return;
@@ -1002,7 +1015,7 @@ void vol_popup_draw(void) {
 
     /* Height: top-pad + title + gap + btn-row + bot-pad */
     uint64_t btn_h  = fh + 4u;
-    uint64_t pop_h  = 6u + fh + 6u + btn_h + 8u;
+    uint64_t pop_h  = 6u + fh + 6u + btn_h + 6u + btn_h + 8u;
     g_vol_pop_h = pop_h;
 
     /* Right-align popup to tray icon right edge */
@@ -1036,6 +1049,7 @@ void vol_popup_draw(void) {
     if (vol >= 100) { title[ti++] = '1'; title[ti++] = '0'; title[ti++] = '0'; }
     else            { if (vol >= 10) title[ti++] = (char)('0' + vol / 10); title[ti++] = (char)('0' + vol % 10); }
     title[ti++] = '%'; title[ti] = '\0';
+    if (hda_is_muted()) { snprintf(title, sizeof title, "Muted"); ti = 5; }
     uint64_t tlen = (uint64_t)ti;
     uint64_t ttx  = px + (VOL_POP_W > tlen * fw ? (VOL_POP_W - tlen * fw) / 2u : 2u);
     uint64_t tty  = py + 6u;
@@ -1092,6 +1106,21 @@ void vol_popup_draw(void) {
         if (fill > 0u)
             console_fill_rect(slid_x + 1u, slid_y + 1u, fill, slid_h - 2u, g_theme.accent);
     }
+
+    g_vol_pop_mute_x = px + pad;
+    g_vol_pop_mute_y = row_y + btn_h + 6u;
+    g_vol_pop_mute_w = VOL_POP_W - 2u * pad;
+    g_vol_pop_mute_h = btn_h;
+    console_fill_rect(g_vol_pop_mute_x, g_vol_pop_mute_y,
+                      g_vol_pop_mute_w, btn_h, bbg);
+    console_fill_rect(g_vol_pop_mute_x, g_vol_pop_mute_y,
+                      g_vol_pop_mute_w, 1u, pbo);
+    const char *mute_label = hda_is_muted() ? "Unmute" : "Mute";
+    uint64_t label_w = gui_text_width(mute_label);
+    uint64_t label_x = g_vol_pop_mute_x + (g_vol_pop_mute_w > label_w ?
+                        (g_vol_pop_mute_w - label_w) / 2u : 0u);
+    gui_draw_str_fg(label_x, g_vol_pop_mute_y + (btn_h - fh) / 2u,
+                    mute_label, 0x00e0f0ffu);
 }
 
 /* ── Clock / calendar popup ──────────────────────────────────────────── */

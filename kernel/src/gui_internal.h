@@ -532,6 +532,7 @@ void     cal_popup_draw(void);
 extern uint64_t     g_vol_pop_x;
 extern uint64_t     g_vol_pop_y;
 extern uint64_t     g_vol_pop_h;
+extern uint64_t     g_vol_pop_mute_x, g_vol_pop_mute_y, g_vol_pop_mute_w, g_vol_pop_mute_h;
 extern uint64_t     g_vol_pop_minus_x;
 extern uint64_t     g_vol_pop_plus_x;
 extern uint64_t     g_vol_pop_btn_y;
@@ -693,6 +694,7 @@ uint64_t desk_availw(void);            /* usable desktop width */
 bool     statusbar_bottom(void);       /* status bar relocated to bottom (top panel) */
 uint64_t statusbar_y(void);            /* status bar top Y */
 bool     any_window_maximized(void);   /* a maximized window => top bar auto-hides */
+bool     gui_fullscreen_active(void); /* foreground fullscreen content owns panel input */
 uint64_t desk_maxtop(void);            /* top edge a maximized window fills to (0 if top bar) */
 extern bool g_statusbar_reveal;        /* cursor at top edge: reveal the hidden bar */
 extern bool g_statusbar_overlay;       /* draw_status_bar in overlay mode (no wallpaper repaint) */

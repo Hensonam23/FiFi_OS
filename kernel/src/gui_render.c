@@ -27,7 +27,8 @@ void draw_status_bar(void) {
      * drawing so the maximized window fills all the way to the top edge. The bar is
      * redrawn as an overlay (g_statusbar_overlay) only while the cursor rests at the
      * very top edge. Zero the hit rects so a click on the covered area does nothing. */
-    if (!statusbar_bottom() && any_window_maximized() && !g_statusbar_overlay) {
+    if (gui_fullscreen_active() ||
+        (!statusbar_bottom() && any_window_maximized() && !g_statusbar_overlay)) {
         g_bar_brand_x = 0; g_bar_brand_w = 0;
         g_bar_search_x = 0; g_bar_search_w = 0;
         for (int i = 0; i < FIFI_PROFILE_COUNT; i++) g_intent_w[i] = 0;
@@ -155,19 +156,28 @@ void draw_status_bar(void) {
     /* Volume: compact speaker mark plus the current hardware percentage. */
     item_right = rx;
     int vol = hda_is_ready() ? hda_get_volume() : -1;
-    char vb[5]; int vn = 0;
+    bool muted = hda_is_muted();
+    char vb[12]; int vn = 0;
+    if (muted) { vb[vn++]='M'; vb[vn++]='u'; vb[vn++]='t'; vb[vn++]='e'; vb[vn++]='d'; }
+    else {
     if (vol < 0) { vb[vn++]='-'; vb[vn++]='-'; }
     else if (vol >= 100) { vb[vn++]='1'; vb[vn++]='0'; vb[vn++]='0'; }
     else { if (vol >= 10) vb[vn++]=(char)('0'+vol/10); vb[vn++]=(char)('0'+vol%10); }
-    vb[vn++]='%'; vb[vn]='\0';
+    vb[vn++]='%'; }
+    vb[vn]='\0';
     rx -= gui_text_width(vb);
-    gui_draw_str_fg(rx, cy, vb, 0x00b6bcc6u);
+    gui_draw_str_fg(rx, cy, vb, muted ? 0x00ff9898u : 0x00b6bcc6u);
     rx -= 8u;
     rx -= 12u;
     uint32_t vc = hda_is_ready() ? 0x00e9edf3u : 0x005a626cu;
     console_fill_rect(rx, midy - 3u, 4u, 7u, vc);
     console_fill_rect(rx + 4u, midy - 5u, 2u, 11u, vc);
-    console_fill_rect(rx + 8u, midy - 3u, 2u, 7u, vc);
+    if (muted) {
+        for (uint64_t i = 0; i < 5u; i++) {
+            console_fill_rect(rx + 8u + i, midy - 2u + i, 1u, 1u, 0x00ff9898u);
+            console_fill_rect(rx + 8u + i, midy + 2u - i, 1u, 1u, 0x00ff9898u);
+        }
+    } else console_fill_rect(rx + 8u, midy - 3u, 2u, 7u, vc);
     g_vol_tray_x = rx > 5u ? rx - 5u : rx;
     g_vol_tray_w = item_right - g_vol_tray_x;
     rx = g_vol_tray_x > 12u ? g_vol_tray_x - 12u : 0u;
@@ -927,7 +937,7 @@ void draw_desktop_bg(void) {
 void tick_redraw(void) {
     draw_status_bar();  /* top strip (STATUS_H px) */
     taskbar_draw();     /* bottom strip (TASKBAR_H px) — clock, volume, FPS */
-    if (g_tray_hover >= 0) tray_tip_draw();
+    if (g_tray_hover >= 0 && !g_vol_popup_open && !g_cal_popup_open) tray_tip_draw();
     /* Redraw settings only if it is the topmost visible native window.
      * If another window is covering it, fall through to full_redraw so
      * the covering window isn't painted over. */
@@ -1121,11 +1131,11 @@ void help_draw(void) {
  * Called from main.c after ipc_blit_all / ipc_draw_overlays so they are
  * never covered by IPC app framebuffers. */
 void gui_draw_popups(void) {
-    taskbar_window_tooltip();
+    if (!gui_fullscreen_active()) taskbar_window_tooltip();
     /* Reveal the auto-hidden top bar as an overlay while the cursor is at the very
      * top edge and a window is maximized. Drawn here (after the IPC blit) so it sits
      * above IPC/Wayland app framebuffers, not behind them. */
-    if (!statusbar_bottom() && g_theme.statusbar &&
+    if (!gui_fullscreen_active() && !statusbar_bottom() && g_theme.statusbar &&
         any_window_maximized() && g_statusbar_reveal) {
         g_statusbar_overlay = true;
         draw_status_bar();
@@ -1134,7 +1144,7 @@ void gui_draw_popups(void) {
     if (g_launcher_open)  launcher_draw();
     if (g_vol_popup_open) vol_popup_draw();
     if (g_cal_popup_open) cal_popup_draw();
-    if (g_tray_hover >= 0) tray_tip_draw();
+    if (g_tray_hover >= 0 && !g_vol_popup_open && !g_cal_popup_open) tray_tip_draw();
     if (g_ctx_open)       ctx_draw();
     if (g_fb_ctx_open)    fb_ctx_draw();
     if (g_txt_ctx_open)   txt_ctx_draw();

@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/eventfd.h>
 #include <pthread.h>
 #include <libinput.h>
 
@@ -206,6 +207,15 @@ static uint32_t g_deferred_clk_used = 0, g_deferred_rclk_used = 0;
 static bool     g_motion_only = false;
 static int8_t   g_scroll_pending = 0;
 
+/* Cursor motion may be sampled independently, but button transitions must
+ * survive a slow application/desktop loop, including a complete short click. */
+#define BUTTON_RING 64
+typedef struct { int32_t x, y; bool left, right; } pointer_button_t;
+static pointer_button_t g_button_ring[BUTTON_RING];
+static uint32_t g_button_head, g_button_used;
+static bool g_button_last_left, g_button_last_right;
+static int g_button_notify_fd = -1;
+
 static void input_add_scroll(int steps) {
     int total = (int)g_scroll_pending + steps;
     if (total > 127) total = 127;
@@ -228,6 +238,24 @@ static void input_state_lock(void) {
     pthread_mutex_lock(&g_input_mx);
 }
 static void input_state_unlock(void) { pthread_mutex_unlock(&g_input_mx); }
+
+/* Caller holds the input-state lock. Keep the final release even on overflow. */
+static void input_publish_buttons(void) {
+    if (g_lbtn == g_button_last_left && g_rbtn == g_button_last_right) return;
+    bool was_empty = g_button_used == 0;
+    if (g_button_used == BUTTON_RING) {
+        g_button_head = (g_button_head + 1) % BUTTON_RING;
+        g_button_used--;
+    }
+    g_button_ring[(g_button_head + g_button_used++) % BUTTON_RING] =
+        (pointer_button_t){g_mx, g_my, g_lbtn, g_rbtn};
+    g_button_last_left = g_lbtn;
+    g_button_last_right = g_rbtn;
+    if (was_empty && g_button_notify_fd >= 0) {
+        uint64_t one = 1;
+        while (write(g_button_notify_fd, &one, sizeof one) < 0 && errno == EINTR) {}
+    }
+}
 
 static void input_queue_click(bool right, int32_t x, int32_t y) {
     click_t *ring;
@@ -1624,6 +1652,7 @@ static void input_poll_mode(bool poll_pointer, bool poll_controls) {
             }
         }
     }
+    input_publish_buttons(); /* raw absolute devices and reset/recovery paths */
     g_motion_only = false;
     input_state_unlock();
 }
@@ -1734,6 +1763,7 @@ void mouse_push_rel(int32_t dx, int32_t dy, bool lbtn, bool rbtn) {
     if (g_mx >= g_fb_w) g_mx = g_fb_w - 1;
     if (g_my >= g_fb_h) g_my = g_fb_h - 1;
     g_lbtn = lbtn; g_rbtn = rbtn;
+    input_publish_buttons();
     input_state_unlock();
 }
 
@@ -1744,6 +1774,21 @@ void mouse_get_state(int32_t *x, int32_t *y, bool *lbtn, bool *rbtn) {
     if (lbtn) *lbtn = g_lbtn;
     if (rbtn) *rbtn = g_rbtn;
     input_state_unlock();
+}
+
+bool input_take_pointer_button(int32_t *x, int32_t *y, bool *lbtn, bool *rbtn) {
+    input_state_lock();
+    if (!g_button_used) { input_state_unlock(); return false; }
+    pointer_button_t button = g_button_ring[g_button_head];
+    g_button_head = (g_button_head + 1) % BUTTON_RING;
+    g_button_used--;
+    *x = button.x; *y = button.y; *lbtn = button.left; *rbtn = button.right;
+    if (!g_button_used && g_button_notify_fd >= 0) {
+        uint64_t ready;
+        while (read(g_button_notify_fd, &ready, sizeof ready) < 0 && errno == EINTR) {}
+    }
+    input_state_unlock();
+    return true;
 }
 
 bool mouse_consume_click(int32_t *x, int32_t *y) {
@@ -1841,6 +1886,11 @@ int input_get_pointer_fds(int *buf, int maxn) {
 int input_get_control_fds(int *buf, int maxn) {
     input_state_lock();
     int n = 0;
+    if (maxn > 0) {
+        if (g_button_notify_fd < 0)
+            g_button_notify_fd = eventfd(g_button_used ? 1 : 0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (g_button_notify_fd >= 0) buf[n++] = g_button_notify_fd;
+    }
     for (int i = 0; i < g_kbd_cnt && n < maxn; i++) buf[n++] = g_kbd_fds[i];
     for (int i = 0; i < g_gp_cnt && n < maxn; i++) buf[n++] = g_gamepads[i].fd;
     input_state_unlock();

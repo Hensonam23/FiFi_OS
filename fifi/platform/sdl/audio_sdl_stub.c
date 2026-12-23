@@ -14,6 +14,8 @@ void hda_play_tone(int f, int d) { (void)f; (void)d; }
 void hda_stop(void)              { }
 void hda_poll(void)              { }
 
+bool hda_is_muted(void) { return s_muted; }
+
 bool hda_toggle_mute(void) {
     if (s_muted) { hda_set_volume(s_unmuted_volume); return false; }
     s_unmuted_volume = hda_get_volume();

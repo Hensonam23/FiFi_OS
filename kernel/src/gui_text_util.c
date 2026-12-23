@@ -74,9 +74,27 @@ uint64_t desk_maxtop(void) {
  * full g_theme struct definition. */
 bool g_theme_statusbar_on(void) { return g_theme.statusbar; }
 
-/* True when any live window is maximized — built-in, IPC app, or Wayland/X app.
- * The top status bar auto-hides in that case so the window uses the whole screen
- * (revealed on cursor-at-top-edge). */
+/* A foreground fullscreen client owns the whole display, including the panels. */
+bool gui_fullscreen_active(void) {
+#ifdef __linux__
+    extern bool wayland_fullscreen_visible(void);
+    extern uint32_t ipc_topmost_z(void);
+    extern uint32_t gui_wl_z(void);
+    if (!wayland_fullscreen_visible()) return false;
+    uint32_t z = gui_wl_z();
+    if (ipc_topmost_z() > z) return false;
+    for (int i = 0; i < MAX_WINS; i++) {
+        window_t *w = &g_wins[i];
+        if (w->active && w->state != WIN_HIDDEN &&
+            w->anim_phase != ANIM_CLOSE && w->raise_z > z) return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+/* Maximized windows retain the top bar's edge-reveal behavior. */
 bool any_window_maximized(void) {
     for (int i = 0; i < MAX_WINS; i++) {
         window_t *w = &g_wins[i];

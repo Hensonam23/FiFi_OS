@@ -1,5 +1,32 @@
 # Browser playback validation
 
+## December 22 recurrence
+
+The normal persistent profile failed again at 48 seconds. Its previous targeted
+domain exception was already effective: normal screen geometry and the Pacific
+time zone were visible to the page. Media logs reproduced playback followed by
+shutdown without a fatal decoder error. The earlier successful run below did
+not resolve the intermittent failure.
+
+A diagnostic run with blocking disabled only on YouTube completed the 10:34
+video. Blocking was then restored, and another run also reached normal
+`MediaDecoder::PlaybackEnded`. That comparison does not establish the blocker
+as the cause. The installed uBlock version was 1.78.0; its standard built-in
+filter lists were refreshed through its dashboard, with automatic updates
+enabled. Cookies and site data were retained. Repeat fresh browser launches and
+full-length playback with blocking enabled before making a stability claim.
+The next fresh launch failed again at 34 seconds, so refreshing filters is not
+a reliable fix. Browser-console diagnostics also showed blocked WebGL context
+creation; a site-specific permission check remains a diagnostic, not a proven
+cause or a reason to enable WebGL globally.
+
+V1.030 fixes the separate fullscreen-panel problem: the dock and top bar no
+longer draw or intercept player controls while the foreground window is
+fullscreen. This was tested directly on the laptop, including bottom-edge
+hover and clicking YouTube's settings menu. It is not a media-decoder fix.
+
+## Earlier compatibility work
+
 Tested December 21, 2026 on the Lenovo Legion, LibreWolf 162.0.1, build
 20261215173225. The failing YouTube player reset after about 44 seconds with
 “Something went wrong. Refresh or try again later.” Media logs showed ordinary
