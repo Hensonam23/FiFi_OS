@@ -51,7 +51,7 @@ SRCS := \
 
 OBJS := $(patsubst %.c,$(BUILD)/comp/%.o,$(notdir $(SRCS)))
 
-$(OBJS): ../shared/theme.h ../shared/system_profile.h ../platform/linux/include/gpu.h
+$(OBJS): ../../VERSION ../shared/theme.h ../shared/system_profile.h ../platform/linux/include/gpu.h
 
 .PHONY: all clean
 

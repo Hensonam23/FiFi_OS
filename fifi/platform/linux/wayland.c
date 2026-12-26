@@ -16,6 +16,7 @@
  *                         XWayland glamor (no dmabuf v4 feedback here)
  *   zwp_relative_pointer_manager_v1 v1 — unbounded high-resolution motion
  *   zwp_pointer_constraints_v1 v1 — locked/confined gaming pointers
+ *   zwp_idle_inhibit_manager_v1 v1 — visible media can hold off idle actions
  *
  * Each connected client gets a wl_client; surfaces are rendered by
  * calling ipc_blit_wayland() so they appear on top of the FiFi GUI.
@@ -334,6 +335,8 @@ typedef enum {
     OBJ_POINTER_CONSTRAINTS,
     OBJ_LOCKED_POINTER,
     OBJ_CONFINED_POINTER,
+    OBJ_IDLE_INHIBIT_MGR,
+    OBJ_IDLE_INHIBITOR, /* data aliases the associated wl_surface_t */
 } obj_type_t;
 
 /* ── Wayland object table ─────────────────────────────────────────────────── */
@@ -640,7 +643,8 @@ static void free_obj_data(wl_obj_t *o) {
         }
         /* else: already freed via another reference — skip silently (no abort). */
     } else if (o->type == OBJ_SUBSURFACE || o->type == OBJ_TL_DECO ||
-               o->type == OBJ_KDE_DECO || o->type == OBJ_XWL_SURFACE) {
+               o->type == OBJ_KDE_DECO || o->type == OBJ_XWL_SURFACE ||
+               o->type == OBJ_IDLE_INHIBITOR) {
         /* A subsurface / decoration / xwayland_surface is only a ROLE handle
          * aliasing a wl_surface_t owned by that surface's OBJ_SURFACE slot. It
          * does NOT own the pointer — freeing here double-frees. Drop the alias. */
@@ -847,6 +851,8 @@ static void advertise_globals(wl_client_t *c, uint32_t reg_id) {
                          "zwp_relative_pointer_manager_v1", 1);
     send_registry_global(c, reg_id, 14,
                          "zwp_pointer_constraints_v1", 1);
+    send_registry_global(c, reg_id, 15,
+                         "zwp_idle_inhibit_manager_v1", 1);
 }
 
 static void send_shm_formats(wl_client_t *c, uint32_t shm_id) {
@@ -1423,6 +1429,10 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                        strncmp(iface, "zwp_pointer_constraints_v1",
                                iface_len) == 0) {
                 wl_new_obj(c, new_id, OBJ_POINTER_CONSTRAINTS, NULL);
+            } else if (name == 15 &&
+                       strncmp(iface, "zwp_idle_inhibit_manager_v1",
+                               iface_len) == 0) {
+                wl_new_obj(c, new_id, OBJ_IDLE_INHIBIT_MGR, NULL);
             } else {
                 send_wl_display_error(c, 1, 0, "unknown global");
             }
@@ -2498,6 +2508,26 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
         break;
     }
 
+    /* idle-inhibit-unstable-v1: inhibitors outlive their manager, and the
+     * surface teardown clears the alias so reused object IDs cannot revive it. */
+    case OBJ_IDLE_INHIBIT_MGR:
+        if (opcode == 0) {
+            wl_delete_obj(c, obj_id);
+        } else if (opcode == 1 && args_len >= 8) {
+            uint32_t id, surface_id;
+            memcpy(&id, args, 4); memcpy(&surface_id, args + 4, 4);
+            wl_obj_t *so = wl_find_obj(c, surface_id);
+            if (!so || so->type != OBJ_SURFACE || !so->data) {
+                send_wl_display_error(c, obj_id, 0, "invalid idle inhibitor surface");
+                break;
+            }
+            wl_new_obj(c, id, OBJ_IDLE_INHIBITOR, so->data);
+        }
+        break;
+    case OBJ_IDLE_INHIBITOR:
+        if (opcode == 0) wl_delete_obj(c, obj_id);
+        break;
+
     /* ── wl_keyboard ─────────────────────────────────────────────────── */
     case OBJ_KEYBOARD:
         /* op=0: release/destroy — clear tracking ID */
@@ -2675,6 +2705,7 @@ static wl_surface_t *surface_input_target(int ci, wl_surface_t *s, uint32_t in_i
 
 static bool wl_surface_hit(wl_surface_t *s, int32_t mx, int32_t my) {
     if (!s || !s->mapped || s->minimized || g_wl_minimized || !s->own_pix) return false;
+    if (xwl_root_empty(s)) return false;
     /* Composed screen origin for ALL surfaces: a subsurface's own s->x is 0 (its
      * real position is parent origin + sub_x/y), so hit-testing MUST use the
      * composed origin or clicks map to the wrong content coordinates. */
@@ -3142,7 +3173,7 @@ void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
             for (int oi = 0; oi < cc->n_objs; oi++) {
                 if (cc->objs[oi].type != OBJ_SURFACE) continue;
                 wl_surface_t *bs = cc->objs[oi].data;
-                if (g_wl_minimized || !ssd_decorated(bs)) continue;
+                if (g_wl_minimized || !ssd_decorated(bs) || xwl_root_empty(bs)) continue;
                 if (mx >= bs->x && mx < bs->x + bs->own_w &&
                     my >= bs->y - SSD_TITLE_H && my < bs->y) {
                     /* topmost titlebar wins when windows overlap */
@@ -3447,7 +3478,7 @@ void wayland_send_scroll(int8_t dir) {
     int h = wl_begin_msg(fc, fc->pointer_id, WL_PTR_AXIS);
     wl_push_u32(fc, wl_now_ms());
     wl_push_u32(fc, 0);                       /* axis 0 = vertical scroll */
-    wl_push_u32(fc, wl_fixed(dir > 0 ? -15 : 15));
+    wl_push_u32(fc, wl_fixed(-(int32_t)dir * 15));
     wl_end_msg(fc, h);
     h = wl_begin_msg(fc, fc->pointer_id, WL_PTR_FRAME);
     wl_end_msg(fc, h);
@@ -3913,6 +3944,37 @@ bool wayland_any_mapped(void) {
     return wayland_browser_present();
 }
 
+/* A video/wake-lock request matters only while its surface tree is mapped on
+ * this display. Hidden/minimized, destroyed and disconnected windows release
+ * the effect automatically, without changing the user's idle timeout. */
+bool wayland_idle_inhibited(void) {
+    if (g_wl_minimized) return false;
+    for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
+        wl_client_t *c = &g_wl_clients[ci];
+        if (!c->active) continue;
+        for (int oi = 0; oi < c->n_objs; oi++) {
+            wl_obj_t *o = &c->objs[oi];
+            if (o->type != OBJ_IDLE_INHIBITOR || !o->data) continue;
+            wl_surface_t *s = o->data, *ancestor = s;
+            bool visible = false;
+            for (int depth = 0; ancestor && depth < 8; depth++) {
+                if (!ancestor->mapped || ancestor->minimized || ancestor->pending_destroy) {
+                    break;
+                }
+                if (!ancestor->is_subsurface && !ancestor->is_popup) {
+                    visible = true; break;
+                }
+                ancestor = surface_parent(ancestor);
+            }
+            if (!visible || s->own_w <= 0 || s->own_h <= 0) continue;
+            int32_t x, y; surface_screen_origin(s, &x, &y);
+            if (x < g_w && y < g_h && (int64_t)x + s->own_w > 0 &&
+                (int64_t)y + s->own_h > 0) return true;
+        }
+    }
+    return false;
+}
+
 /* True if a mapped, non-minimized toplevel/subsurface (the browser window) contains
  * the screen point (x,y). Used for window z-order / input routing. */
 bool wayland_covers(int32_t x, int32_t y) {
@@ -3922,16 +3984,10 @@ bool wayland_covers(int32_t x, int32_t y) {
         for (int oi = 0; oi < g_wl_clients[ci].n_objs; oi++) {
             if (g_wl_clients[ci].objs[oi].type != OBJ_SURFACE) continue;
             wl_surface_t *s = g_wl_clients[ci].objs[oi].data;
-            if (!s || !s->mapped || !s->own_pix || s->minimized || s->is_popup) continue;
-            int32_t ox = s->x, oy = s->y;
-            if (s->is_subsurface) {
-                wl_surface_t *p = surface_parent(s);
-                if (p) {
-                    int32_t pox = p->is_popup ? p->popup_x : p->x;
-                    int32_t poy = p->is_popup ? p->popup_y : p->y;
-                    ox = pox + s->sub_x; oy = poy + s->sub_y;
-                }
-            }
+            if (!s || !s->mapped || !s->own_pix || s->minimized || s->is_popup ||
+                xwl_root_empty(s)) continue;
+            int32_t ox, oy;
+            surface_screen_origin(s, &ox, &oy);
             /* SSD toplevels: the FiFi titlebar sits ABOVE the surface (oy-SSD_TITLE_H
              * .. oy). Count it as covered so titlebar clicks route to the Wayland
              * layer (close/min/max/drag) regardless of what's painted underneath. */
@@ -3939,8 +3995,8 @@ bool wayland_covers(int32_t x, int32_t y) {
             if (x >= ox && x < ox + s->own_w && y >= oy - top_ext && y < oy + s->own_h) {
                 if (y < oy) return true;          /* the SSD titlebar strip is opaque */
                 int32_t lx = x - ox, ly = y - oy; /* else require an opaque pixel */
-                if (s->own_pix &&
-                    (s->own_pix[(int64_t)ly * (int64_t)s->own_w + lx] >> 24) != 0)
+                if (s->force_opaque || (s->own_pix &&
+                    (s->own_pix[(int64_t)ly * (int64_t)s->own_w + lx] >> 24) != 0))
                     return true;
             }
         }
@@ -4237,22 +4293,10 @@ static void blit_one_surface(int ci, wl_surface_t *s) {
         if (!opaque) return;
     }
     int32_t bx, by;
-    if (s->is_popup) {
-        bx = s->popup_x; by = s->popup_y;
-    } else if (s->is_subsurface) {
-        wl_surface_t *p = surface_parent(s);
-        if (!p) return;
-        /* Parent origin: a popup parent (e.g. a menu) is positioned via popup_x/y,
-         * NOT x/y (which stays 0). Firefox renders menu content as a subsurface of
-         * the popup — using p->x here draws it at screen-left instead of at the
-         * menu. Honor the popup position so the content follows its popup frame. */
-        int32_t pox = p->is_popup ? p->popup_x : p->x;
-        int32_t poy = p->is_popup ? p->popup_y : p->y;
-        bx = pox + s->sub_x;
-        by = poy + s->sub_y;
-    } else {
-        bx = s->x; by = s->y;
-    }
+    if (s->is_subsurface && !surface_parent(s)) return;
+    /* GTK can nest several render subsurfaces for dialogs and panels. Use the
+     * same complete ancestor chain as pointer routing, including signed offsets. */
+    surface_screen_origin(s, &bx, &by);
     /* Subsurface = the browser content: draw only fully-opaque pixels so the ENTIRE
      * CSD shadow (transparent margin + semi-transparent gradient) is skipped — no
      * shadow at all. Popups (menus) may be legitimately semi-transparent, so they

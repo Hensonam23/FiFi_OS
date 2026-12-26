@@ -1,5 +1,40 @@
 # Graphics validation
 
+## V1.033 native-window rendering prototype
+
+Measured December 23, 2026 on the same Legion in General mode. The new
+`test/presentation/ipc_workload.c` sends one 1920x1080 native frame, then either
+stays idle or updates a 32x32 region at 60 Hz. Each run warms up for three
+seconds and samples compositor CPU time for ten seconds. Browsers were closed
+and each comparison used a fresh compositor. The baseline used V1.032 with the
+nested-surface coordinate fix; the candidate added native scene retention and
+cached GPU window bodies.
+
+| Workload | Baseline, percent of one core | Rendering candidate, percent of one core |
+| --- | ---: | ---: |
+| Unchanged native window | 54.10 | 3.29 |
+| Native region updates at 60 Hz | 55.51 | 49.52 |
+
+These short, single-run measurements show about 94% less idle compositor work
+and 11% less work with continuous updates. They do not measure game FPS,
+whole-system power or AI response latency. Active rendering still needs smaller
+texture uploads and cheaper chrome composition.
+
+Native frames now have content serials that survive client-slot reuse safely.
+The scene tracks geometry, focus, stacking, titles, hiding/removal and transient
+overlays. Tests exercise real EGL pixels, XRGB opacity, same-size updates,
+scaling, overlapping chrome, reused slots and software fallback. Actual Settings
+maximize/font-picker clicks and previews worked with 20 ms presses.
+
+Nested Wayland panels now use the same complete ancestor coordinates for
+drawing and input. Empty XWayland root windows no longer take clicks while
+invisible, and opaque X11 input coverage agrees with rendering. The window
+control regression tests cover both empty and occupied XWayland states.
+
+A December 25 report of a frozen screen remains under investigation. The next
+boot passed 16 health checks; the saved prior log contained no recorded
+compositor exit. This does not establish that the freeze is fixed.
+
 ## V1.017: EGL/GBM desktop composition
 
 Tested on December 21, 2026, on the Lenovo Legion laptop: Intel RPL-S display

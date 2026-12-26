@@ -36,6 +36,12 @@ gcc "${common[@]}" -ffunction-sections -fdata-sections \
 gcc "${common[@]}" "$ROOT/test/presentation/gpu_pixels.c" \
     "$ROOT/fifi/platform/linux/gpu.c" -ldl -o "$TMP/gpu-pixels"
 "$TMP/gpu-pixels"
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
+    -ffunction-sections -fdata-sections "$ROOT/test/presentation/ipc_scene.c" \
+    "$ROOT/fifi/platform/linux/gpu.c" -Wl,--gc-sections -ldl -o "$TMP/ipc-scene"
+"$TMP/ipc-scene"
+gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/test/presentation/ipc_workload.c" \
+    -o "$TMP/ipc-workload"
 gcc "${common[@]}" -c "$ROOT/fifi/platform/linux/font_ttf.c" -o "$TMP/font.o"
 gcc "${common[@]}" -DFIFI_OS_VERSION_STR='"Vtest"' \
     -Wno-unused-parameter -Wno-misleading-indentation \

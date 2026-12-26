@@ -562,15 +562,16 @@ STEOF
         # userChrome.css forces the chrome UI font to a bundled family so tab titles
         # and the URL bar always render. Rewritten each launch so old profiles get it.
         mkdir -p "$prof/chrome" 2>/dev/null || true
-        # Force family, a concrete pixel size, AND a dark colour: on this box the
+        # Force family and a concrete pixel size: on this box the
         # chrome inherited a zero/unset font size (glyphs laid out but invisible),
-        # so family alone was not enough — size + colour make chrome text render.
+        # so family alone was not enough. Keep the browser's theme text colours
+        # so dark dialogs, selected items and fullscreen notices remain legible.
         # ALSO draw the min/max/close window-button glyphs ourselves: with no GTK
         # icon theme, Firefox renders the controls as blank grey circles, so we
         # paint explicit -/[]/x glyphs via self-contained SVG data URIs (no theme
         # dependency) and flatten the circular background. Written each launch.
         cat > "$prof/chrome/userChrome.css" <<'CSSEOF'
-* { font-family: "DejaVu Sans", sans-serif !important; font-size: 15px !important; color: #101010 !important; }
+* { font-family: "DejaVu Sans", sans-serif !important; font-size: 15px !important; }
 .titlebar-button {
   -moz-appearance: none !important; appearance: none !important;
   background: transparent !important; border-radius: 0 !important; padding: 0 10px !important;

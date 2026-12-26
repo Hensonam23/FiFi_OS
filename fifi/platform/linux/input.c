@@ -206,6 +206,7 @@ static click_t  g_deferred_clk[CLK_RING], g_deferred_rclk[CLK_RING];
 static uint32_t g_deferred_clk_used = 0, g_deferred_rclk_used = 0;
 static bool     g_motion_only = false;
 static int8_t   g_scroll_pending = 0;
+static double   g_wheel_v120 = 0.0;
 
 /* Cursor motion may be sampled independently, but button transitions must
  * survive a slow application/desktop loop, including a complete short click. */
@@ -221,6 +222,22 @@ static void input_add_scroll(int steps) {
     if (total > 127) total = 127;
     if (total < -127) total = -127;
     g_scroll_pending = (int8_t)total;
+}
+
+static void input_scroll_event(enum libinput_event_type type, double value) {
+    /* Modern libinput also emits a legacy AXIS copy. Consume the new scroll
+     * events once, retaining high-resolution fractions and multi-notch motion. */
+    if (type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL) {
+        if (!(value >= -15240.0 && value <= 15240.0)) return;
+        g_wheel_v120 += value;
+        int steps = (int)(g_wheel_v120 / 120.0);
+        g_wheel_v120 -= steps * 120.0;
+        input_add_scroll(-steps);
+    } else if (type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER ||
+               type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS) {
+        if (value > 0.0) input_add_scroll(-1);
+        else if (value < 0.0) input_add_scroll(1);
+    }
 }
 
 /* Input can be drained while a slow render owns the compositor lock. */
@@ -1156,7 +1173,6 @@ static void input_poll_libinput(void) {
         bool is_pointer = type == LIBINPUT_EVENT_POINTER_MOTION ||
                           type == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE ||
                           type == LIBINPUT_EVENT_POINTER_BUTTON ||
-                          type == LIBINPUT_EVENT_POINTER_AXIS ||
                           type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL ||
                           type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER ||
                           type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS;
@@ -1209,8 +1225,7 @@ static void input_poll_libinput(void) {
                 if (pressed && !previous)
                     input_queue_click(true, g_mx, g_my);
             }
-        } else if (type == LIBINPUT_EVENT_POINTER_AXIS ||
-                   type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL ||
+        } else if (type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL ||
                    type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER ||
                    type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS) {
             if (libinput_event_pointer_has_axis(
@@ -1219,16 +1234,10 @@ static void input_poll_libinput(void) {
                 if (type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL)
                     value = libinput_event_pointer_get_scroll_value_v120(
                         pointer, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-                else if (type == LIBINPUT_EVENT_POINTER_AXIS)
-                    value = libinput_event_pointer_get_axis_value(
-                        pointer, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
                 else
                     value = libinput_event_pointer_get_scroll_value(
                         pointer, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-                /* libinput: positive is down; FiFi's existing wheel contract
-                 * uses positive for up. */
-                if (value > 0.0) input_add_scroll(-1);
-                else if (value < 0.0) input_add_scroll(1);
+                input_scroll_event(type, value);
             }
         }
         libinput_event_destroy(event);

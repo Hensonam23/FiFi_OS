@@ -1,5 +1,27 @@
 # Browser playback validation
 
+## December 23-25 comparison and desktop fixes
+
+A normal Firefox 162.0.2 profile, with the signed uBlock Origin installed and
+automatic next-video playback disabled, completed a silent 10:01 timer. Media
+logs recorded `MediaDecoder::PlaybackEnded`. LibreWolf remains the default;
+this comparison does not establish the cause of its intermittent failure.
+The temporary YouTube WebGL permission also failed a later run and was restored
+to its original default without replacing unrelated permissions or site data.
+
+The long test exposed a separate five-minute idle-blanking problem while video
+was playing. V1.033 implements the standard Wayland idle-inhibition interface
+with mapped/minimized/destroyed surface lifetime checks. Manual locking and an
+already blanked screen remain effective. Firefox advertised/bound the interface
+on the laptop and a December 25 playback run requested an inhibitor; sustained
+playback, pause/idle and wake-up checks remain required.
+
+The same batch fixes misplaced nested panels and an invisible XWayland root
+that could take browser input. It removes the universal dark chrome text color
+while retaining bundled fonts and window-button glyphs. Firefox Page Info was
+readable and responsive in the actual laptop test. Dark LibreWolf dialogs and
+repeat full-length playback still need final validation.
+
 ## December 22 recurrence
 
 The normal persistent profile failed again at 48 seconds. Its previous targeted

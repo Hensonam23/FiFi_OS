@@ -10,6 +10,25 @@ void gpu_draw_pixels(uintptr_t key, uint64_t serial, const uint32_t *pixels,
                      int w, int h, int x, int y, bool opaque) {
     (void)key; (void)serial; (void)pixels; (void)w; (void)h; (void)x; (void)y; (void)opaque;
 }
+static int painted_x, painted_y;
+void console_paste_rect(const uint32_t *p, uint64_t x, uint64_t y, uint64_t w, uint64_t h) {
+    (void)p; (void)w; (void)h; painted_x = (int)x; painted_y = (int)y;
+}
+void console_paste_rect_blend(const uint32_t *p, uint64_t x, uint64_t y, uint64_t w, uint64_t h) {
+    console_paste_rect(p, x, y, w, h);
+}
+void console_fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t c) {
+    (void)x; (void)y; (void)w; (void)h; (void)c;
+}
+void console_fill_vgrad(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t a, uint32_t b) {
+    (void)x; (void)y; (void)w; (void)h; (void)a; (void)b;
+}
+void console_render_glyph_prop_fg_cp(uint64_t x, uint64_t y, uint32_t cp, uint32_t fg) {
+    (void)x; (void)y; (void)cp; (void)fg;
+}
+uint32_t console_glyph_advance_cp(uint32_t cp) { (void)cp; return 8; }
+uint32_t console_font_width(void) { return 8; }
+uint32_t gui_theme_accent(void) { return 0x4080ff; }
 
 uint64_t desk_left(void) { return 0; }
 uint64_t desk_top(void) { return 76; }
@@ -26,7 +45,8 @@ void mouse_get_state(int32_t *x, int32_t *y, bool *l, bool *r) {
 }
 void drm_cursor_move(int32_t x, int32_t y) { (void)x; (void)y; }
 void drm_cursor_set_visible(bool v) { (void)v; }
-int xwm_x_window_count(void) { return 0; }
+static int x_window_count;
+int xwm_x_window_count(void) { return x_window_count; }
 void xwm_close_main(void) { assert(!"native close must not kill an X client"); }
 void xwm_close(uint32_t w) { (void)w; assert(!"not an X11 window"); }
 void xwm_configure(uint32_t w, int32_t x, int32_t y, int32_t a, int32_t b) {
@@ -216,6 +236,86 @@ int main(void) {
     main->is_popup = true;
     assert(!surface_in_popup_tree(sub));
     main->is_popup = false;
+
+    /* Browser panels can be grandchildren of transparent container surfaces.
+     * Drawing, coverage and pointer routing must agree at every nesting depth. */
+    wl_surface_t *panel = calloc(1, sizeof *panel);
+    assert(panel);
+    panel->surface_id = 110; panel->is_subsurface = true;
+    panel->parent_surface_id = 100; panel->sub_x = -27; panel->sub_y = 19;
+    panel->own_w = panel->own_h = 1; panel->mapped = true;
+    uint32_t panel_pixel = 0xffffffff;
+    panel->own_pix = &panel_pixel;
+    wl_new_obj(isolated, 110, OBJ_SURFACE, panel);
+    surface_screen_origin(panel, &ox, &oy);
+    assert(ox == 1180 && oy == 330);
+    blit_one_surface(2, panel);
+    assert(painted_x == ox && painted_y == oy);
+    assert(wayland_covers(ox, oy) && wl_surface_hit(panel, ox, oy));
+    assert(surface_input_target(2, panel, 110, &target) == own && target == 20);
+    sub->is_popup = true; sub->is_subsurface = false;
+    sub->popup_x = 800; sub->popup_y = 90;
+    blit_one_surface(2, panel);
+    assert(painted_x == 773 && painted_y == 109);
+    assert(wl_surface_hit(panel, 773, 109) && surface_in_popup_tree(panel));
+    sub->is_popup = false; sub->is_subsurface = true;
+    puts("[window-controls-test] nested panel drawing, coverage and input share coordinates");
+
+    wl_new_obj(isolated, 950, OBJ_IDLE_INHIBIT_MGR, NULL);
+    uint32_t inhibit[] = {951, 20};
+    request(isolated, 950, 1, inhibit, 2);
+    assert(wayland_idle_inhibited());
+    request(isolated, 950, 0, NULL, 0); /* manager lifetime is independent */
+    assert(wayland_idle_inhibited());
+    own->minimized = true; assert(!wayland_idle_inhibited());
+    own->minimized = false;
+    own->mapped = false; assert(!wayland_idle_inhibited());
+    own->mapped = true;
+    own->pending_destroy = true; assert(!wayland_idle_inhibited());
+    own->pending_destroy = false;
+    g_wl_minimized = true; assert(!wayland_idle_inhibited());
+    g_wl_minimized = false;
+    own->x = 3000; assert(!wayland_idle_inhibited());
+    own->x = 1200; assert(wayland_idle_inhibited());
+    isolated->active = false; assert(!wayland_idle_inhibited());
+    isolated->active = true;
+    request(isolated, 951, 0, NULL, 0);
+    assert(!wayland_idle_inhibited() && own->mapped);
+    wl_new_obj(isolated, 950, OBJ_IDLE_INHIBIT_MGR, NULL);
+    wl_surface_t *temporary = window(isolated, 120, 5);
+    inhibit[0] = 952; inhibit[1] = 120;
+    request(isolated, 950, 1, inhibit, 2);
+    assert(wayland_idle_inhibited());
+    wl_delete_obj(isolated, temporary->surface_id);
+    assert(!wayland_idle_inhibited() && !wl_find_obj(isolated, 952)->data);
+    temporary = window(isolated, 120, 5);
+    assert(temporary->mapped && !wayland_idle_inhibited());
+    wl_client_t *foreign_inhibitor = &g_wl_clients[3];
+    foreign_inhibitor->active = true; foreign_inhibitor->fd = -1;
+    wl_new_obj(foreign_inhibitor, 950, OBJ_IDLE_INHIBIT_MGR, NULL);
+    inhibit[0] = 951; inhibit[1] = 30; /* exists only in the office client */
+    request(foreign_inhibitor, 950, 1, inhibit, 2);
+    assert(!wl_find_obj(foreign_inhibitor, 951) && !wayland_idle_inhibited());
+    g_focus_ci = 2; g_focus_sid = own->surface_id;
+    isolated->pointer_id = 770; isolated->send_used = 0;
+    wayland_send_scroll(3);
+    int32_t axis_value;
+    memcpy(&axis_value, isolated->send + 16, sizeof axis_value);
+    assert(axis_value == -45 * 256); /* coalesced notches keep their distance */
+    wl_client_t *xclient = &g_wl_clients[4];
+    xclient->active = true; xclient->fd = -1; xclient->pointer_id = 771;
+    wl_surface_t *xroot = window(xclient, 3, 100);
+    xroot->x = xroot->y = 0; xroot->own_w = 1920; xroot->own_h = 1080;
+    xroot->is_xwl_root = xroot->force_opaque = true;
+    own->force_opaque = true;
+    assert(!wl_surface_hit(xroot, 1300, 400) && !wayland_covers(0, 0));
+    click(1300, 400);
+    assert(g_focus_ci == 2 && g_focus_sid == own->surface_id);
+    x_window_count = 1;
+    assert(wl_surface_hit(xroot, 1300, 400) && wayland_covers(0, 0));
+    x_window_count = 0;
+    puts("[window-controls-test] invisible XWayland roots cannot steal native browser input");
+    puts("[window-controls-test] idle inhibitors follow surface visibility and safe lifetimes");
 
     /* Invalid buffer IDs cannot borrow another connection's pixels/releases. */
     uint32_t source_pixel = 0xff00ff00;

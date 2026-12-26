@@ -21,6 +21,7 @@
 
 #include "console.h"
 #include "gui.h"
+#include "gpu.h"
 #include "../../shared/ipc.h"
 
 __attribute__((weak)) void gui_toast_extern(const char *msg, uint32_t col);
@@ -39,6 +40,7 @@ typedef struct {
     uint32_t frame_w, frame_h;             /* native frame size the app renders at */
     uint32_t *frame_buf; /* native frame pixels (frame_w × frame_h) */
     uint32_t *disp_buf;  /* NULL = use frame_buf directly; else = scaled win_w×win_h copy */
+    uint64_t content_serial; /* unique across reconnects that reuse a client slot */
     bool     snapped;
     bool     maximized;    /* fully maximized (zone 3) — top status bar auto-hides */
     uint32_t pre_snap_x, pre_snap_y, pre_snap_w, pre_snap_h;
@@ -54,6 +56,7 @@ typedef struct {
 
 static int          g_srv_fd      = -1;
 static ipc_client_t g_clients[IPC_MAX_APPS];
+static uint64_t g_content_serial;
 static int          g_focused_idx = -1;  /* which client has keyboard focus */
 /* gui_next_z defined in gui.c -- shared counter so IPC and built-in windows compare correctly */
 extern uint32_t gui_next_z(void);
@@ -168,6 +171,7 @@ static void ipc_apply_snap(int i, int zone) {
     c->disp_buf = malloc((size_t)c->win_w * c->win_h * 4);
     if (c->disp_buf && c->frame_buf)
         scale_buf(c->frame_buf, c->frame_w, c->frame_h, c->disp_buf, c->win_w, c->win_h);
+    c->content_serial = ++g_content_serial;
 
     g_ipc_needs_redraw = true;
     /* Notify app of new size */
@@ -195,6 +199,7 @@ static void ipc_unsnap(int i) {
     } else {
         free(c->disp_buf); c->disp_buf = NULL;
     }
+    c->content_serial = ++g_content_serial;
     g_ipc_needs_redraw = true;
     uint16_t rsz[2] = { (uint16_t)c->win_w, (uint16_t)c->win_h };
     ipc_send(c, IPC_WIN_RESIZE, rsz, sizeof(rsz));
@@ -273,6 +278,7 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
         /* Allocate native frame buffer */
         free(c->frame_buf); free(c->disp_buf); c->disp_buf = NULL;
         c->frame_buf = calloc(c->frame_w * c->frame_h, 4);
+        c->content_serial = ++g_content_serial;
 
         /* New windows steal keyboard focus immediately */
         g_focused_idx = (int)(c - g_clients);
@@ -305,6 +311,7 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
             if (nb) {
                 free(c->frame_buf);
                 c->frame_buf = nb;
+                c->content_serial = ++g_content_serial;
                 c->frame_w = fw;
                 c->frame_h = fh;
                 if (!c->snapped) {
@@ -337,6 +344,7 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
             if (c->disp_buf)
                 scale_buf(c->frame_buf, c->frame_w, c->frame_h,
                           c->disp_buf, c->win_w, c->win_h);
+            c->content_serial = ++g_content_serial;
         }
         break;
     }
@@ -714,6 +722,42 @@ bool ipc_needs_redraw(void) {
     return v;
 }
 
+/* Partial socket reads and idle apps do not change the visible scene. Include
+ * all window/chrome and transient overlay state so moving, hiding, closing or
+ * updating a window still repaints its previous footprint immediately. */
+bool ipc_scene_changed(void) {
+    static uint64_t previous;
+    uint64_t signature = UINT64_C(14695981039346656037);
+#define IPC_SCENE(value) do { signature ^= (uint64_t)(value); \
+    signature *= UINT64_C(1099511628211); } while (0)
+    IPC_SCENE(g_focused_idx);
+    for (int i = 0; i < IPC_MAX_APPS; i++) {
+        ipc_client_t *c = &g_clients[i];
+        if (!c->active || c->fd < 0 || !c->win_w || c->minimized || !c->frame_buf) continue;
+        IPC_SCENE(i); IPC_SCENE(c->content_serial); IPC_SCENE(c->z_order);
+        IPC_SCENE(c->win_x); IPC_SCENE(c->win_y);
+        IPC_SCENE(c->win_w); IPC_SCENE(c->win_h);
+        IPC_SCENE(c->frame_w); IPC_SCENE(c->frame_h);
+        IPC_SCENE(c->snapped); IPC_SCENE(c->maximized);
+        for (size_t j = 0; j < sizeof c->title && c->title[j]; j++)
+            IPC_SCENE((unsigned char)c->title[j]);
+    }
+    IPC_SCENE(g_snap_preview); IPC_SCENE(g_drag_idx);
+    IPC_SCENE(g_file_drag);
+    if (g_file_drag) {
+        IPC_SCENE(g_file_drag_mx); IPC_SCENE(g_file_drag_my);
+        for (size_t j = 0; j < sizeof g_file_drag_path && g_file_drag_path[j]; j++)
+            IPC_SCENE((unsigned char)g_file_drag_path[j]);
+    }
+    IPC_SCENE(g_notify_expire);
+    for (size_t j = 0; j < sizeof g_notify_text && g_notify_text[j]; j++)
+        IPC_SCENE((unsigned char)g_notify_text[j]);
+#undef IPC_SCENE
+    bool changed = signature != previous;
+    previous = signature;
+    return changed;
+}
+
 /* Draw one IPC window's chrome (title bar, buttons, title text, 1px border).
  * Drawn IDENTICALLY to built-in windows (kernel/src/gui.c win_draw_chrome) so IPC
  * apps look exactly like Terminal/Files/Settings: same title-bar colours, same button
@@ -841,7 +885,14 @@ static void ipc_paint_zsorted(bool use_floor, uint32_t z_floor) {
     }
     for (int j = 0; j < n; j++) {
         ipc_client_t *c = &g_clients[order[j]];
-        if (c->disp_buf)
+        if (gpu_active()) {
+            console_gpu_flush_layer();
+            gpu_draw_pixels((uintptr_t)c, c->content_serial,
+                            c->disp_buf ? c->disp_buf : c->frame_buf,
+                            c->disp_buf ? (int)c->win_w : (int)c->frame_w,
+                            c->disp_buf ? (int)c->win_h : (int)c->frame_h,
+                            (int)c->win_x, (int)c->win_y, true);
+        } else if (c->disp_buf)
             console_paste_rect(c->disp_buf, c->win_x, c->win_y, c->win_w, c->win_h);
         else
             console_paste_rect(c->frame_buf, c->win_x, c->win_y, c->frame_w, c->frame_h);
@@ -1169,6 +1220,7 @@ bool ipc_resize_update(int32_t mx, int32_t my, bool lbtn) {
             if (c->disp_buf)
                 scale_buf(c->frame_buf, c->frame_w, c->frame_h,
                           c->disp_buf, c->win_w, c->win_h);
+            c->content_serial = ++g_content_serial;
         }
     }
     return true;

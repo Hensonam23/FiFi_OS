@@ -32,5 +32,18 @@ int main(void) {
     assert(!left && !right); /* overflow cannot leave an application held */
     assert(poll(&ready,1,0) == 0);
     close(fd);
+    input_scroll_event(LIBINPUT_EVENT_POINTER_AXIS, 15);
+    assert(!mouse_scroll_pending()); /* legacy copy is ignored */
+    for (int i = 0; i < 3; i++) input_scroll_event(LIBINPUT_EVENT_POINTER_SCROLL_WHEEL, 30);
+    assert(!mouse_scroll_pending());
+    input_scroll_event(LIBINPUT_EVENT_POINTER_SCROLL_WHEEL, 30);
+    assert(mouse_consume_scroll() == -1);
+    input_scroll_event(LIBINPUT_EVENT_POINTER_SCROLL_WHEEL, -240);
+    assert(mouse_consume_scroll() == 2);
+    input_scroll_event(LIBINPUT_EVENT_POINTER_SCROLL_FINGER, -5);
+    input_scroll_event(LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS, -3);
+    input_scroll_event(LIBINPUT_EVENT_POINTER_SCROLL_FINGER, 0);
+    assert(mouse_consume_scroll() == 2 && !mouse_scroll_pending());
+    puts("[input-test] scroll events avoid duplicates and retain wheel fractions and notches");
     puts("[input-test] short left/right clicks retain ordered press/release and release on overflow");
 }

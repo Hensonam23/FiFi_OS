@@ -90,8 +90,10 @@ uint32_t ipc_topmost_z_in_rect(uint32_t rx, uint32_t ry, uint32_t rw, uint32_t r
 bool gui_builtin_covers(int32_t rx, int32_t ry, uint32_t rw, uint32_t rh, uint32_t ipc_z);
 void gui_term_scroll_page(int dir);
 void ipc_blit_all(void);
+bool ipc_scene_changed(void);
 int ipc_window_count(void);
 bool wayland_scene_changed(void);
+bool wayland_idle_inhibited(void);
 bool wayland_any_mapped(void);
 void ipc_draw_overlays(void);
 void ipc_draw_resize_handles(void);
@@ -548,18 +550,17 @@ static void *render_thread_fn(void *arg)
             static bool s_wl_prev = false, s_overlay_active = false;
             bool wl_now = wayland_any_mapped();
             bool wl_changed = wayland_scene_changed();
+            bool ipc_changed = ipc_scene_changed();
             if (gpu_active() && !drm_cursor_enabled()) gpu_disable();
             bool software_recovery = gpu_background_valid && !gpu_active();
             if (software_recovery) {
                 gpu_background_valid = false;
                 console_mark_dirty_rows(0, (uint32_t)g_lmfb.height);
             }
-            /* Retain the completed frame while its scene is unchanged. GUI
-             * ticks still service input, clocks, and animations; IPC windows
-             * keep their existing continuous path until they track damage. */
+            /* Retain unchanged scenes while input, clocks and animations tick. */
             bool gui_changed = console_has_dirty();
             bool repaint = gui_changed || wl_changed || g_want_shot ||
-                           ipc_window_count() > 0 || s_overlay_active;
+                           ipc_changed || s_overlay_active;
             bool gpu_frame = gpu_active() && repaint && !g_locked;
             if (gpu_frame) {
                 console_gpu_layer(true);
@@ -569,15 +570,17 @@ static void *render_thread_fn(void *arg)
                 /* Repaint underneath changed Wayland surfaces before blending
                  * so transparent margins never accumulate or leave old pixels. */
                 extern void full_redraw(void);
-                bool update_background = !gpu_background_valid || gui_changed ||
-                                         ipc_window_count() > 0;
+                bool update_background = !gpu_background_valid || gui_changed;
                 if (!gpu_frame || update_background) {
-                    if (wl_now || s_wl_prev || gpu_frame || software_recovery) full_redraw();
-                    ipc_blit_all();
+                    if (wl_now || s_wl_prev || ipc_changed || gpu_frame || software_recovery) full_redraw();
+                    if (!gpu_frame) ipc_blit_all();
                 }
                 if (gpu_frame) {
                     console_gpu_background(update_background);
                     gpu_background_valid = true;
+                    /* Native app textures belong above the cached desktop,
+                     * followed by Wayland and native windows raised above it. */
+                    ipc_blit_all();
                 }
                 wayland_blit_surfaces();
                 /* Keep focused IPC windows above the Wayland layer and panels
@@ -1168,6 +1171,10 @@ int main(void) {
         {
             struct timespec now_ts;
             clock_gettime(CLOCK_MONOTONIC, &now_ts);
+            /* Visible media clients can inhibit automatic idle actions. A
+             * manual lock or an already blanked display remains in force. */
+            if (!g_locked && !g_blanked && wayland_idle_inhibited())
+                g_last_input = now_ts;
             long idle_s = now_ts.tv_sec - g_last_input.tv_sec;
             if (!g_locked && g_lock_timeout_s > 0 && idle_s >= g_lock_timeout_s) {
                 compositor_lock();

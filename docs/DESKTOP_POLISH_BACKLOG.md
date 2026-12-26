@@ -1,9 +1,18 @@
 # Desktop polish and hardware follow-up
 
-Updated December 22, 2026 while testing V1.032 on the Lenovo Legion at
+Updated December 25, 2026 while testing the V1.033 candidate on the Lenovo Legion at
 2560x1600, 240 Hz. This is a work queue, not a list of completed features.
 
 ## Fix first
+
+- Finish the reported freeze investigation and video pause/idle/wake checks.
+  Prior-boot logs did not record a compositor crash; do not mark this resolved.
+- Add a dock right-click menu with explicit Close and persistent Pin/Unpin.
+  Right-click must not close a window or remove a favorite immediately.
+- Give the terminal agent visible permission modes and approved retry/recovery;
+  keep local inference and protected system-operation boundaries explicit.
+- Measure AI Chat and terminal-agent cold and follow-up latency separately.
+  Desktop CPU savings alone are not a model-speed result.
 
 | Priority | Finding and evidence | Required result | Validation |
 | --- | --- | --- | --- |
@@ -20,7 +29,8 @@ Updated December 22, 2026 while testing V1.032 on the Lenovo Legion at
   scaling policy rather than separate font-size adjustments alone.
   Browser Page Info also has dark text on a dark background: the launcher's
   universal chrome text-color override needs narrower scope or a matching
-  theme. Test auxiliary dialogs as well as the main browser window.
+  theme. V1.033 removes the universal color override and the Firefox Page Info
+  check passed; dark LibreWolf auxiliary dialogs still need verification.
 - **Window placement and session state.** New windows cluster over each other,
   and Terminal starts in a small default geometry. Specify sensible initial
   sizes, retained geometry/maximization, and recovery when a monitor disappears.
@@ -38,6 +48,9 @@ Updated December 22, 2026 while testing V1.032 on the Lenovo Legion at
 
 ## Hardware and performance work
 
+- Native scene retention reduced the rendering prototype idle workload from
+  54.1% to 3.3% of one core. Active native updates still used 49.5% of one core;
+  add partial texture uploads and reduce repeated chrome composition.
 - Import client GPU buffers without CPU copies, then fullscreen direct scanout.
   The current compositor already uses EGL/GBM, cached textures and KMS flips.
 - Enable browser GPU rendering/video decode after its actual buffer formats are

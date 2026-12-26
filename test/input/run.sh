@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 echo "[test-input] libinput APIs are called only for compatible event types"
 grep -Fq 'bool is_pointer = type == LIBINPUT_EVENT_POINTER_MOTION' \
     "$ROOT/fifi/platform/linux/input.c"
-grep -Fq 'libinput_event_pointer_get_axis_value(' \
+grep -Fq 'libinput_event_pointer_get_scroll_value_v120(' \
     "$ROOT/fifi/platform/linux/input.c"
 grep -Fq 'dup2(nullfd, STDERR_FILENO)' \
     "$ROOT/fifi/platform/linux/fifi-wifi-ctl.c"
