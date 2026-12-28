@@ -619,11 +619,25 @@ case "$target" in
     *.AppImage)
         base=$(basename "$target" .AppImage)
         ext="$(dirname "$target")/$base.d"
-        if [ ! -d "$ext/squashfs-root" ]; then
+        if [ ! -x "$ext/squashfs-root/AppRun" ]; then
             mkdir -p "$ext"
             chown 1000:1000 "$ext"
-            ( cd "$ext" &&
-              /bin/fifi-user-exec "$target" --appimage-extract >/dev/null 2>&1 )
+            # Publish only a complete extraction. Previously a failed first
+            # launch left a partial tree that every following launch reused.
+            (
+                exec 9< "$(dirname "$target")"
+                flock -x 9
+                [ ! -x "$ext/squashfs-root/AppRun" ] || exit 0
+                tmp=$(mktemp -d "$ext/.extract.XXXXXXXX")
+                trap 'rm -rf "$tmp"' EXIT
+                chown 1000:1000 "$tmp"
+                ( cd "$tmp" && /bin/fifi-user-exec "$target" --appimage-extract 9<&- >/dev/null )
+                [ ! -L "$tmp/squashfs-root" ] && [ -x "$tmp/squashfs-root/AppRun" ] || exit 1
+                if [ -e "$ext/squashfs-root" ]; then
+                    mv "$ext/squashfs-root" "$tmp/incomplete"
+                fi
+                mv "$tmp/squashfs-root" "$ext/squashfs-root"
+            )
         fi
         # Refresh the managed icon when an older installer chose another app's
         # artwork. This also repairs existing installs without redownloading.

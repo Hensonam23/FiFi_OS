@@ -105,6 +105,7 @@ Recent work:
   still need optimization. Nested browser panels and invisible XWayland roots
   now have matching drawing/input behavior. See [validation](docs/GRAPHICS_VALIDATION.md).
 - **Desktop GPU composition.** EGL/GBM now blends Wayland windows on the display GPU and presents GPU buffers through vblank-synchronized KMS flips. Textures and the desktop background remain cached between updates; software chrome stays in the correct stacking order. The Intel-driven laptop reduced compositor CPU use from 42.4% to 21.9% of one core in a repeatable 2400x1400, 60 Hz animated-window test. Unchanged scenes still retain their completed frame. Machines without suitable acceleration keep the software renderer. Client dmabuf copies and fullscreen direct scanout remain to be removed; this is not a game-FPS measurement. See [graphics validation](docs/GRAPHICS_VALIDATION.md).
+- **App updates.** The App Store unpacks a replacement before switching programs and preserves neighboring data such as the browser profile. The disk installer downloads selected apps for extraction on first launch. Regular boots respect the installed selection.
 - **Update from the terminal.** Plain `update` now applies an in-place OS update from the selected stable or test channel. `fifi update` remains the check-only command and `fifi upgrade` applies app and OS updates together. An `xdg-open` shim lets apps open links in the browser (this also fixed LibreOffice's Download button).
 - **One managed browser copy.** Browser Setup and App Store now share the same LibreWolf/Firefox installation and verified update metadata; older Browser Setup copies migrate automatically, and LibreWolf updates come from its current Codeberg releases.
 - **Desktop visuals.** A smooth, seam-free aurora wallpaper plus six more presets, and 2K/4K image backgrounds with fit modes. Desktop icons open on double-click. The Files window re-renders crisply when resized.
@@ -329,7 +330,7 @@ What was built at each stage, and what still has to happen for v1.0 and beyond. 
 - [x] AI chat app: windowed "FiFi AI" GUI client for the offline model, in the launcher
 - [x] Unified Settings: single tabbed hub (Personalize, Wi-Fi, Network, System, Power, Security, About) with theme controls, battery state, backlight brightness, and guarded suspend; `fifi-settings <tab>` deep-links
 - [x] Modernized desktop: accent-themed titlebars/dock/launcher/menus, rounded corners, glass, centered dock
-- [x] Live trial: "Try FiFi OS (Live)" boot entry; LibreWolf + LibreOffice auto-provision on first boot
+- [x] Live trial through the "Try FiFi OS (Live)" boot entry. Automatic LibreWolf and LibreOffice downloads depend on available temporary storage.
 - [x] Full-codebase audit + optimization pass: correctness bugs fixed (integer-overflow heap writes, use-after-free, resource leaks), dead code and redundant comments removed, across the compositor and every app
 
 Phases 1 through 6 put the project at **Beta 1.0**. The phases below are what remain.

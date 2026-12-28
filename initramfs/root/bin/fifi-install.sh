@@ -427,8 +427,9 @@ prog 34
 # ── 8. Software install (browser + office suite) ─────────────────────────────
 # Every chosen app goes through the App Store pipeline (appstore-install.sh
 # with FIFI_APPS_DIR pointed at the new data partition), so it lands exactly
-# like a store install: real upstream AppImage, pre-extracted, icon, launcher,
-# desktop icon, update tracking.
+# like a store install. Defer extraction to the first desktop-user launch.
+# The installer runs with a private umask and its target is root-owned.
+export FIFI_DEFER_EXTRACTION=1
 #   Online:  the LATEST version is downloaded from the official source.
 #   Offline: falls back to the AppImages bundled on the USB (apps-bundle/);
 #            the App Store's "Check Updates" upgrades them once online.

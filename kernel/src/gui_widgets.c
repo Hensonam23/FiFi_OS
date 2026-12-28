@@ -328,8 +328,7 @@ void launcher_pin_taskbar(int filt_row) {
     const char *path = e->exec[0] ? e->exec : launch_builtin_path(e->builtin);
     if (!path) { gui_toast("Can't pin that", 0x00e08060u); return; }
     if (gui_fav_add(path, e->label)) {
-        gui_fav_save();
-        gui_toast("Pinned to Taskbar", 0x0060a0e0u);
+        if (gui_fav_save()) gui_toast("Pinned to Taskbar", 0x0060a0e0u);
     } else {
         gui_toast("Already pinned", 0x00708090u);
     }

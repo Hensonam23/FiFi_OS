@@ -12,7 +12,14 @@ mkdir -p "$APPS" "$BIN" "$FIXTURES"
 
 cat > "$FIXTURES/Test.AppImage" <<'EOF'
 #!/bin/sh
-[ "${1:-}" = --appimage-extract ] && mkdir -p squashfs-root
+[ "${1:-}" = --appimage-extract ] || exit 1
+mkdir -p squashfs-root
+case "${FIFI_TEST_EXTRACT:-ok}" in
+    partial) touch squashfs-root/partial; exit 1;;
+    missing) exit 0;;
+esac
+printf '%s\n' "${FIFI_TEST_VERSION:-old}" > squashfs-root/AppRun
+chmod +x squashfs-root/AppRun
 EOF
 chmod +x "$FIXTURES/Test.AppImage"
 sha="$(sha256sum "$FIXTURES/Test.AppImage" | awk '{print $1}')"
@@ -73,6 +80,48 @@ grep -Fxq "$sha" "$APPS/Test.sha256"
 grep -Fq 'exec /usr/share/fifi/fifi-run "/fifi-data/apps/Test.AppImage"' \
     "$APPS/Test.sh"
 
+echo "[test-download] updates preserve profiles and reject partial extractions"
+installer="$ROOT/initramfs/root/usr/share/fifi/appstore-install.sh"
+mkdir -p "$APPS/Test.d/profile"
+printf 'preserve me' > "$APPS/Test.d/profile/preferences"
+for failure in partial missing; do
+    if FIFI_TEST_EXTRACT="$failure" sh "$installer" owner/repo Test; then
+        echo "incomplete extraction was accepted" >&2; exit 1
+    fi
+    grep -Fxq error "$APPS/Test.status"
+    grep -Fxq old "$APPS/Test.d/squashfs-root/AppRun"
+    grep -Fxq 'preserve me' "$APPS/Test.d/profile/preferences"
+    cmp "$FIXTURES/Test.AppImage" "$APPS/Test.AppImage"
+    [[ -z "$(find "$APPS" -name '.install.*' -print -quit)" ]]
+done
+FIFI_TEST_VERSION=new sh "$installer" owner/repo Test
+grep -Fxq new "$APPS/Test.d/squashfs-root/AppRun"
+grep -Fxq 'preserve me' "$APPS/Test.d/profile/preferences"
+grep -Fxq done "$APPS/Test.status"
+[[ "$(grep -c 'Test.sh' "$FIFI_DESKTOP_CONF")" = 1 ]]
+
+echo "[test-download] a fresh disk install can defer extraction to the desktop user"
+FIFI_DEFER_EXTRACTION=1 FIFI_USER_EXEC="$TMP/missing" sh "$installer" owner/repo Deferred
+[[ -x "$APPS/Deferred.AppImage" && -x "$APPS/Deferred.sh" && ! -e "$APPS/Deferred.d" ]]
+
+echo "[test-download] trial apps respect the remaining filesystem budget"
+mkdir -p "$TMP/live"
+cat > "$BIN/stat" <<'EOF'
+#!/bin/sh
+[ "$*" = "-f -c %a %S $FIFI_APPS_DIR" ] || exit 1
+printf '%s\n' "$FIFI_TEST_STAT"
+EOF
+chmod +x "$BIN/stat"
+for app in LibreWolf LibreOffice; do
+    for space in '69000 4096' invalid; do
+        if FIFI_APPS_DIR="$TMP/live" FIFI_TEST_STAT="$space" sh "$installer" owner/repo "$app"; then exit 1; fi
+        [[ ! -e "$TMP/live/$app.AppImage" ]]
+        grep -Fxq error "$TMP/live/$app.status"
+    done
+    FIFI_APPS_DIR="$TMP/live" FIFI_TEST_STAT='800000 4096' sh "$installer" owner/repo "$app"
+    [[ -x "$TMP/live/$app.d/squashfs-root/AppRun" ]]
+done
+rm "$BIN/stat"
 echo "[test-download] Codeberg publisher digest permits a matching AppImage"
 sh "$ROOT/initramfs/root/usr/share/fifi/appstore-install.sh" \
     codeberg:owner/repo Codeberg
@@ -126,7 +175,7 @@ if sh "$ROOT/initramfs/root/usr/share/fifi/appstore-install.sh" \
 fi
 
 echo "[test-download] offline bundles require and verify sidecar hashes"
-cp "$FIXTURES/Test.AppImage" "$FIXTURES/Offline.AppImage"
+cp "$APPS/Test.AppImage" "$FIXTURES/Offline.AppImage"
 offline_sha="$(sha256sum "$FIXTURES/Offline.AppImage" | awk '{print $1}')"
 printf '%s  Offline.AppImage\n' "$offline_sha" \
     > "$FIXTURES/Offline.AppImage.sha256"

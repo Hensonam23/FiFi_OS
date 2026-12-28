@@ -134,6 +134,14 @@ int main(void) {
     assert(gui_fav_add("/tmp/safe.sh","Safe")); gui_fav_save();
     struct stat st; assert(!lstat(FIFI_FAV_PATH,&st) && S_ISREG(st.st_mode));
     g_fav_count = 0; gui_fav_load(); assert(g_fav_count == 1);
+    /* Force rename failure even when the test runs as root. */
+    assert(!unlink(FIFI_FAV_PATH) && !mkdir(FIFI_FAV_PATH,0700));
+    gui_fav_remove_at(0);
+    assert(!gui_fav_save() && g_fav_count == 1 && !strcmp(g_favs[0].path,"/tmp/safe.sh"));
+    assert(gui_fav_add("/tmp/new.sh","New"));
+    assert(!gui_fav_save() && g_fav_count == 1 && !g_favs[1].active);
+    assert(!rmdir(FIFI_FAV_PATH));
+    assert(gui_fav_save());
     for (int edge=PANEL_BOTTOM; edge<=PANEL_RIGHT; edge++) {
         g_theme.panel_edge = edge; open_task(0);
         assert(g_dockctx.x >= 0 && g_dockctx.y >= 0);

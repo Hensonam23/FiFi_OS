@@ -656,24 +656,32 @@ void gui_desktop_load(void) {
 #ifndef FIFI_FAV_PATH
 #define FIFI_FAV_PATH "/fifi-data/fifi-favorites.conf"
 #endif
-void gui_fav_save(void) {
+/* Keep the last saved order so a failed pin, unpin or reorder can be
+ * undone without reading a potentially unavailable filesystem. */
+static fav_t saved_favorites[FAV_MAX];
+static int saved_favorite_count;
+static void remember_favorites(void) {
+    saved_favorite_count = g_fav_count;
+    for (int i = 0; i < g_fav_count; ++i) saved_favorites[i] = g_favs[i];
+}
+static bool write_favorites(void) {
     static unsigned serial;
     char temp[256];
     snprintf(temp, sizeof temp, "%s.%ld.%u.tmp", FIFI_FAV_PATH, (long)getpid(), ++serial);
     int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) { gui_toast("Could not save taskbar pins", 0x00e08060u); return; }
+    if (fd < 0) return false;
     if (geteuid() == 0 && fchown(fd, 1000, 1000) != 0) {
-        close(fd); unlink(temp); return;
+        close(fd); unlink(temp); return false;
     }
     FILE *f = fdopen(fd, "w");
-    if (!f) { close(fd); unlink(temp); return; }
+    if (!f) { close(fd); unlink(temp); return false; }
     bool ok = true;
     for (int i = 0; i < g_fav_count; i++)
         if (g_favs[i].active && fprintf(f, "fav=%s\t%s\n", g_favs[i].path, g_favs[i].label) < 0) ok = false;
     if (fflush(f) || fsync(fd)) ok = false;
     if (fclose(f)) ok = false;
     if (!ok || rename(temp, FIFI_FAV_PATH)) {
-        unlink(temp); gui_toast("Could not save taskbar pins", 0x00e08060u);
+        unlink(temp); return false;
     } else {
         char parent[sizeof temp]; snprintf(parent, sizeof parent, "%s", FIFI_FAV_PATH);
         char *slash = strrchr(parent, '/');
@@ -683,6 +691,20 @@ void gui_fav_save(void) {
             if (dir >= 0) { (void)fsync(dir); close(dir); }
         }
     }
+    return true;
+}
+bool gui_fav_save(void) {
+    if (write_favorites()) {
+        remember_favorites();
+        return true;
+    }
+    g_fav_count = saved_favorite_count;
+    for (int i = 0; i < FAV_MAX; ++i)
+        g_favs[i] = i < g_fav_count ? saved_favorites[i] : (fav_t){0};
+    g_fav_hover = -1;
+    taskbar_refresh();
+    gui_toast("Could not save taskbar pins", 0x00e08060u);
+    return false;
 }
 void gui_fav_load(void) {
     int fd = open(FIFI_FAV_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
@@ -703,13 +725,14 @@ void gui_fav_load(void) {
         if (path[0]) gui_fav_add(path, label);
     }
     fclose(f);
+    remember_favorites();
 }
 #else
 void gui_settings_save(void) {}
 void gui_settings_load(void) {}
 void gui_desktop_save(void) {}
 void gui_desktop_load(void) {}
-void gui_fav_save(void) {}
+bool gui_fav_save(void) { return true; }
 void gui_fav_load(void) {}
 #endif
 
@@ -1195,8 +1218,7 @@ void gui_on_tick(void) {
             g_fav_drag_idx = -1;
             g_fav_drag_active = false;
             if (was_drag) {
-                gui_fav_save();
-                gui_toast("Favorites reordered", 0x0060a0e0u);
+                if (gui_fav_save()) gui_toast("Favorites reordered", 0x0060a0e0u);
             } else {
                 favbar_activate(idx);
             }

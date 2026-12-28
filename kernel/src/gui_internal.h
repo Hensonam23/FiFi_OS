@@ -655,7 +655,7 @@ typedef struct { char path[192]; char label[40]; bool active; } fav_t;
 extern fav_t g_favs[FAV_MAX];
 extern int   g_fav_count;
 extern int   g_fav_hover;
-void     gui_fav_save(void);
+bool     gui_fav_save(void);
 void     gui_fav_load(void);
 bool     gui_fav_add(const char *path, const char *label);  /* false if dup/full */
 void     gui_fav_remove_at(int idx);

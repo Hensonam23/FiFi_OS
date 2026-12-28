@@ -16,18 +16,36 @@ set -e
 repo="$1"
 name="$2"
 [ -n "$repo" ] && [ -n "$name" ] || { echo "usage: appstore-install.sh <source> <AppName>" >&2; exit 2; }
+case "$name" in .|..|*[!a-zA-Z0-9_.+-]*) echo "Invalid app name" >&2; exit 2;; esac
 . "${FIFI_VERIFY_LIB:-/usr/share/fifi/verified-download.sh}"
 
 APPS="${FIFI_APPS_DIR:-/fifi-data/apps}"
 DESKTOP_CONF="${FIFI_DESKTOP_CONF:-/fifi-data/fifi-desktop.conf}"
 mkdir -p "$APPS"
+# Serialize installs so two requests cannot switch the same program or
+# consume the same free space at once.
+exec 9< "$APPS"
+flock -x 9
 status="$APPS/$name.status"
 echo resolving > "$status"
 
-# Search the LIST of recent releases (not just /latest) — many repos (e.g.
-# bitwarden/clients) ship multiple products, so /latest is often a non-desktop
-# release with no AppImage. Grab the newest x86_64 AppImage across recent releases.
-# "gitlab:<url-encoded-project-path>" entries use the GitLab releases API instead.
+# Budget for the measured archive plus unpacked files, rounded up.
+case "$name" in
+    LibreWolf) required_mib=1024;;
+    LibreOffice) required_mib=2048;;
+    *) required_mib=0;;
+esac
+# The download and expanded files coexist. Allow headroom for the desktop.
+# On a live boot the target may be rootfs, which BusyBox df cannot resolve.
+if [ "$required_mib" -gt 0 ] && ! stat -f -c '%a %S' "$APPS" 2>/dev/null |
+    awk -v need="$required_mib" 'NF==2 {ok=($1*$2 >= need*1048576)} END {exit !ok}'; then
+    echo error > "$status"
+    echo "appstore-install: $name needs $required_mib MiB free to download and unpack safely" >&2
+    exit 1
+fi
+
+# Search recent releases for the newest x86_64 asset. A repository may
+# publish multiple products, with the newest release targeting another OS.
 srcfile=""
 expected_sha=""
 allpairs=""
@@ -84,20 +102,66 @@ printf '%s\n' "$expected_sha" | grep -Eq '^[0-9a-fA-F]{64}$' || {
 dest="$APPS/$name.AppImage"
 was_installed=0
 [ -f "$dest" ] && was_installed=1   # update/reinstall, not a first install
+ext="$APPS/$name.d"
+[ ! -L "$ext" ] && [ ! -L "$ext/squashfs-root" ] && [ ! -L "$dest" ] && [ ! -d "$dest" ] || {
+    echo error > "$status"; echo "Unexpected app storage path" >&2; exit 1
+}
+stage=$(mktemp -d "$APPS/.install.XXXXXXXX") || { echo error > "$status"; exit 1; }
+cleanup_install() {
+    rc=$?
+    trap - EXIT
+    if [ -d "$stage/previous" ]; then
+        if [ -e "$ext/squashfs-root" ] || ! mv "$stage/previous" "$ext/squashfs-root"; then
+            echo "appstore-install: previous app kept in $stage/previous" >&2
+            echo error > "$status"
+            exit 1
+        fi
+    fi
+    rm -rf "$stage"
+    if [ "$rc" -ne 0 ]; then echo error > "$status"; fi
+    exit "$rc"
+}
+trap cleanup_install EXIT
+trap 'exit 1' INT TERM HUP
 echo downloading > "$status"
+image="$stage/$name.AppImage"
 if [ -n "$srcfile" ]; then
-    cp "$srcfile" "$dest.part" || { echo error > "$status"; exit 1; }
+    cp "$srcfile" "$image"
 else
-    curl -fsL --max-time 1800 "$url" -o "$dest.part" || { echo error > "$status"; rm -f "$dest.part"; exit 1; }
+    curl -fsL --max-time 1800 "$url" -o "$image"
 fi
-fifi_verify_sha256 "$dest.part" "$expected_sha" || {
-    echo error > "$status"
+fifi_verify_sha256 "$image" "$expected_sha" || {
     echo "SHA-256 mismatch for $name; install refused" >&2
-    rm -f "$dest.part"
     exit 1
 }
-mv "$dest.part" "$dest"
-chmod +x "$dest"
+chmod +x "$image"
+
+# A new disk install has no previous version and is extracted on first launch.
+# For the desktop, validate a fresh extraction before moving the old program.
+# Browser profiles and other app data are siblings of squashfs-root.
+if [ "${FIFI_DEFER_EXTRACTION:-0}" = 1 ] && [ "$was_installed" = 0 ] &&
+   [ ! -e "$ext/squashfs-root" ]; then
+    mv "$image" "$dest"
+else
+    echo extracting > "$status"
+    USER_EXEC="${FIFI_USER_EXEC:-/bin/fifi-user-exec}"
+    [ -x "$USER_EXEC" ] || { echo "Privilege-drop launcher missing" >&2; exit 1; }
+    ( cd "$stage" && "$USER_EXEC" "./$name.AppImage" --appimage-extract 9<&- >/dev/null )
+    [ -d "$stage/squashfs-root" ] && [ ! -L "$stage/squashfs-root" ] &&
+        [ -x "$stage/squashfs-root/AppRun" ] || {
+            echo "AppImage extraction did not produce a launcher" >&2; exit 1
+        }
+    mkdir -p "$ext"
+    if [ -d "$ext/squashfs-root" ]; then
+        mv "$ext/squashfs-root" "$stage/previous"
+    fi
+    mv "$stage/squashfs-root" "$ext/squashfs-root"
+    if ! mv "$image" "$dest"; then
+        mv "$ext/squashfs-root" "$stage/squashfs-root"
+        exit 1
+    fi
+    rm -rf "$stage/previous"
+fi
 
 # Record the source spec + resolved URL for update checking, and clear any
 # pending-update marker (we just installed the latest we could resolve).
@@ -105,21 +169,6 @@ printf '%s' "$repo" > "$APPS/$name.src"
 printf '%s' "$url"  > "$APPS/$name.url"
 printf '%s\n' "$expected_sha" > "$APPS/$name.sha256"
 rm -f "$APPS/$name.update"
-
-# Pre-extract now (no FUSE on FiFi OS) so first launch is instant. Re-extract
-# fresh every time (rm old dir) so an update replaces the previous version.
-echo extracting > "$status"
-ext="$APPS/$name.d"
-rm -rf "$ext"
-mkdir -p "$ext"
-chown 1000:1000 "$ext" 2>/dev/null || true
-USER_EXEC="${FIFI_USER_EXEC:-/bin/fifi-user-exec}"
-if [ -x "$USER_EXEC" ]; then
-    ( cd "$ext" &&
-      "$USER_EXEC" "$dest" --appimage-extract >/dev/null 2>&1 ) || true
-else
-    echo "privilege-drop launcher missing; AppImage extraction skipped" >&2
-fi
 
 # Respect the root desktop entry's Icon identity and its matching high-resolution
 # variants. File size cannot distinguish a suite icon from Writer/Math/etc.

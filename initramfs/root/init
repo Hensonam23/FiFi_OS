@@ -539,24 +539,23 @@ fi
 /bin/fifi-user-exec /bin/sh /usr/share/fifi/migrate-app-library.sh \
     >/dev/null 2>&1 || true
 
-# Check installed apps for updates once the network has had time to come up —
-# the App Store then shows Update buttons without a manual "Check Updates".
-# Offline-safe: the check just fails quietly and retries next boot.
+# A live system shares a RAM filesystem with the whole OS. Check the actual
+# space left there before each download. Installed machines already have the
+# apps selected in the installer and must respect uninstall decisions.
+provision_trial_apps() {
+    [ "$FIFI_LIVE" = 1 ] && [ "$FIFI_SELFTEST" = 0 ] || return 0
+    [ -f /usr/share/fifi/appstore-install.sh ] || return 0
+    [ -f /fifi-data/apps/LibreWolf.AppImage ] ||
+        /bin/fifi-user-exec /bin/sh /usr/share/fifi/appstore-install.sh \
+            'codeberg:librewolf/bsys6' LibreWolf >/dev/null 2>&1
+    [ -f /fifi-data/apps/LibreOffice.AppImage ] ||
+        /bin/fifi-user-exec /bin/sh /usr/share/fifi/appstore-install.sh \
+            'ivan-hc/LibreOffice-appimage' LibreOffice >/dev/null 2>&1
+}
+
+# Give networking time to start. Never fetch trial apps in the boot test.
 ( sleep 25
-  # Trial provisioning: on a fresh/live system the desktop has LibreWolf +
-  # LibreOffice ICONS but not the AppImages (those download on demand). Fetch the
-  # two flagship apps in the background so a fresh install / live trial is usable
-  # out of the box. Only when missing AND the network is reachable; offline-safe
-  # (fails quietly, retries next boot). Each is ~130MB / ~330MB so this runs
-  # detached and the apps simply appear once downloaded.
-  if [ -f /usr/share/fifi/appstore-install.sh ]; then
-      [ -f /fifi-data/apps/LibreWolf.AppImage ] || \
-          /bin/fifi-user-exec /bin/sh /usr/share/fifi/appstore-install.sh \
-              'codeberg:librewolf/bsys6' LibreWolf >/dev/null 2>&1
-      [ -f /fifi-data/apps/LibreOffice.AppImage ] || \
-          /bin/fifi-user-exec /bin/sh /usr/share/fifi/appstore-install.sh \
-              'ivan-hc/LibreOffice-appimage' LibreOffice >/dev/null 2>&1
-  fi
+  provision_trial_apps
   [ -f /usr/share/fifi/appstore-update-check.sh ] && \
       /bin/fifi-user-exec /bin/sh /usr/share/fifi/appstore-update-check.sh \
           >/dev/null 2>&1 ) &

@@ -1,6 +1,6 @@
 # Desktop polish and hardware follow-up
 
-Updated December 28, 2026 for the V1.036 candidate. The Lenovo Legion
+Updated December 28, 2026 for the V1.037 candidate. The Lenovo Legion
 test laptop runs at 2560x1600, 240 Hz. Installed-build verification is pending.
 
 ## Fix first
@@ -74,6 +74,16 @@ test laptop runs at 2560x1600, 240 Hz. Installed-build verification is pending.
 
 ## Verified milestones to preserve
 
+- V1.037 addresses a pin-save failure reproduced on a 4 GiB live boot.
+  The temporary root ran out of space during the automatic browser install.
+  Trial downloads check the space left for the archive and unpacked app.
+  A failed pin write restores the previous order. Update tests cover profile
+  retention and failed extraction, including scratch installs of the laptop's
+  LibreWolf and LibreOffice packages. Test a fresh disk installation and
+  first launch separately.
+- V1.036 QEMU testing verified a single Terminal pin through launch,
+  minimize, restore, opening a second window and switching between windows.
+  A maximized Terminal left the top bar and its volume control accessible.
 - V1.034 adds a taskbar menu for native and Wayland windows: Restore/Minimize,
   Pin/Unpin and explicit Close. Right-clicking opens/dismisses the menu without
   executing a command. Calculator pinning, minimizing, restoring and closing
