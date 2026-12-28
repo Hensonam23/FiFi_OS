@@ -19,17 +19,22 @@ chmod 755 "$TMP/runtime"
 printf 'general\n' > "$AI_PROFILE"
 printf 'Available devices:\n  Vulkan0: Intel Graphics\n  Vulkan1: NVIDIA RTX (8192 MiB)\n' > "$AI_TEST_DEVICES"
 . "$ROOT/initramfs/root/usr/share/fifi/ai-runtime.sh"
-[[ "$(ai_choose_device "$TMP/runtime")" = Vulkan1 ]]
+select_backend() (
+    unset GGML_VK_DISABLE_COOPMAT2
+    ai_select_device "$TMP/runtime"
+    printf '%s:%s\n' "$DEVICE" "${GGML_VK_DISABLE_COOPMAT2:-default}"
+)
+[[ "$(select_backend)" = Vulkan1:1 ]]
 FIFI_AI_DEVICE=Vulkan0; export FIFI_AI_DEVICE
-[[ "$(ai_choose_device "$TMP/runtime")" = Vulkan0 ]]
+[[ "$(select_backend)" = Vulkan0:default ]]
 printf 'play\n' > "$AI_PROFILE"
-[[ "$(ai_choose_device "$TMP/runtime")" = none ]]
+[[ "$(select_backend)" = none:default ]]
 printf 'general\n' > "$AI_PROFILE"
 FIFI_AI_DEVICE=none
-[[ "$(ai_choose_device "$TMP/runtime")" = none ]]
+[[ "$(select_backend)" = none:default ]]
 unset FIFI_AI_DEVICE
 printf 'Available devices:\n  Vulkan0: llvmpipe (software)\n' > "$AI_TEST_DEVICES"
-[[ "$(ai_choose_device "$TMP/runtime")" = none ]]
+[[ "$(select_backend)" = none:default ]]
 
 curl() {
     case "$*" in
@@ -82,3 +87,6 @@ sh -n "$ROOT/initramfs/root/usr/bin/fifi-ai-serve" \
 echo '[ai-test] GPU selection, readiness, active requests, Play policy and PID reuse checks PASS'
 
 bash "$ROOT/test/ai/agent-support.sh"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+    "$ROOT/test/ai/chat.c" -o "$TMP/chat"
+"$TMP/chat"

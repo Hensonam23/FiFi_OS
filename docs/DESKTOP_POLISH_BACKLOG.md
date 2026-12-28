@@ -1,16 +1,21 @@
 # Desktop polish and hardware follow-up
 
-Updated December 27, 2026 while testing the V1.034 candidate on the Lenovo Legion at
-2560x1600, 240 Hz. This is a work queue, not a list of completed features.
+Updated December 28, 2026 for the V1.036 candidate. The Lenovo Legion
+test laptop runs at 2560x1600, 240 Hz. Installed-build verification is pending.
 
 ## Fix first
 
 - Finish the reported freeze investigation and video pause/idle/wake checks.
   Prior-boot logs did not record a compositor crash; do not mark this resolved.
-- Give the terminal agent visible permission modes and approved retry/recovery;
-  keep local inference and protected system-operation boundaries explicit.
-- Measure AI Chat and terminal-agent cold and follow-up latency separately.
-  Desktop CPU savings alone are not a model-speed result.
+- Verify pinned Terminal and LibreWolf launches, right-click actions, keyboard
+  focus and pin persistence on the installed build. Compare maximize, fullscreen
+  and restore with both native and Wayland windows.
+- Repeat the [AI measurements](AI_VALIDATION.md) after boot with a cold model,
+  then under gaming load. Check the visible AI Chat window and terminal as
+  replies wrap, scroll and finish. Test approval prompts on the laptop.
+- Keep model recommendations grounded in actual measurements. The agent can
+  still suggest changing shell settings for slow inference and overstate what a
+  passing health check establishes.
 
 | Priority | Finding and evidence | Required result | Validation |
 | --- | --- | --- | --- |
@@ -40,13 +45,15 @@ Updated December 27, 2026 while testing the V1.034 candidate on the Lenovo Legio
   opening Terminal and LibreWolf on the next laptop boot. The menu and launcher
   on the previous laptop prototype predate grouping. Add a window picker for
   large groups and test overflow with a full favorites strip on narrow panels.
-- **Top-bar details.** Actions exist and workload profiles are functional.
-  Review spacing, text baseline alignment, scaling and tooltips as one system;
-  avoid another isolated spacing adjustment without screenshots on the laptop.
-- **Agent interaction.** The current batch adds progress, bounded execution,
-  actual exit status and clearer permissions. Next add automatic context
-  management, structured tool calls, and resumable task history. Keep the
-  terminal's verified resize/reflow behavior.
+- **Top-bar details.** V1.035 reserves the top strip on maximize and returns
+  to it after fullscreen. Regression tests cover panel geometry and hidden
+  window controls. Review spacing, text baselines, scaling and tooltips on
+  the laptop, including the transition from a fullscreen video.
+- **Agent interaction.** V1.036 streams answers, bounds recent conversation
+  history, and adds permission modes and failed-reply recovery. Expand approved
+  retry beyond the supported Wi-Fi scan only for validated system operations.
+  Evaluate structured tool calls and optional local task history with a clear
+  deletion control. Keep the terminal's verified resize and reflow behavior.
 
 ## Hardware and performance work
 

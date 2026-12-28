@@ -42,7 +42,7 @@ fi
 THREADS=$(nproc 2>/dev/null || echo 4)
 [ "$THREADS" -gt 8 ] && THREADS=8
 . /usr/share/fifi/ai-runtime.sh
-DEVICE=$(ai_choose_device "$CLI")
+ai_select_device "$CLI"
 set -- --device "$DEVICE"
 if [ "$DEVICE" = none ]; then
     set -- "$@" --gpu-layers 0 --fit off

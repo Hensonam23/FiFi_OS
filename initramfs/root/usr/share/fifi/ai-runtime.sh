@@ -4,14 +4,15 @@ AI_PROFILE=${AI_PROFILE:-/fifi-data/system-profile}
 BASE=${BASE:-http://127.0.0.1:8080}
 
 ai_ready() {
-    curl -fsS -m 1 "$BASE/health" 2>/dev/null |
+    curl -q --noproxy '*' -fsS -m 1 "$BASE/health" 2>/dev/null |
         grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
 }
 
-ai_choose_device() {
+ai_select_device() {
+    DEVICE=none
     if [ "$(cat "$AI_PROFILE" 2>/dev/null)" = play ] ||
        [ "${FIFI_AI_DEVICE:-auto}" = none ]; then
-        echo none; return
+        return 0
     fi
     ai_devices=$(DISPLAY=${DISPLAY:-:0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp} "$1" --list-devices 2>/dev/null || true)
     if [ "${FIFI_AI_DEVICE:-auto}" != auto ]; then
@@ -20,8 +21,21 @@ ai_choose_device() {
         ai_device=$(printf '%s\n' "$ai_devices" | awk '/^[[:space:]]*Vulkan[0-9]+:/ && /NVIDIA/ {sub(/:$/, "", $1); print $1; exit}')
         [ -n "$ai_device" ] || ai_device=$(printf '%s\n' "$ai_devices" | awk '/^[[:space:]]*Vulkan[0-9]+:/ && !/llvmpipe|lavapipe|software/ {sub(/:$/, "", $1); print $1; exit}')
     fi
-    echo "${ai_device:-none}"
+    DEVICE=${ai_device:-none}
+    # With NVIDIA 615 and the bundled Vulkan backend, cooperative matrix 2
+    # took ~60 s per prompt batch on the RTX 4070. Keep GPU offload and
+    # the regular matrix kernels. Never apply this to Intel or CPU inference.
+    if printf '%s\n' "$ai_devices" | awk -v id="$DEVICE:" '
+        $1 == id && /NVIDIA/ {found=1} END {exit !found}'; then
+        export GGML_VK_DISABLE_COOPMAT2=1
+    fi
 }
+
+# Compatibility for an older terminal that is still running during an update.
+ai_choose_device() (
+    ai_select_device "$1"
+    echo "$DEVICE"
+)
 
 ai_read_state() {
     [ -r "$AI_DIR/server.state" ] || return 1
@@ -45,7 +59,7 @@ ai_apply_profile() {
         else
             [ "$AI_SERVER_PROFILE" = play ] || return 0
         fi
-        ai_slots=$(curl -fsS -m 2 "$BASE/slots" 2>/dev/null || true)
+        ai_slots=$(curl -q --noproxy '*' -fsS -m 2 "$BASE/slots" 2>/dev/null || true)
         if printf '%s' "$ai_slots" | grep -q '"is_processing"' &&
            ! printf '%s' "$ai_slots" | grep -Eq '"is_processing"[[:space:]]*:[[:space:]]*true'; then
             ai_pid=$AI_SERVER_PID; ai_start=$AI_SERVER_START

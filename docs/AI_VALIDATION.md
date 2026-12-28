@@ -79,3 +79,47 @@ These are specific task checks, not proof that every model-generated command is
 correct. Context management, structured tool calls, persistent task history and
 more interaction polish remain in the desktop backlog. `/reset` starts a fresh
 conversation when needed.
+
+## V1.036 candidate, December 27–28
+
+The same laptop, driver and Qwen2.5 14B model were used. An earlier long
+agent request timed out after printing many AppArmor audit events. Prompt
+processing alone took 128.6 seconds for 832 tokens in a server log. The slow
+path was reproducible with an isolated request using 64 uncached prompt
+tokens and eight generated tokens at temperature zero.
+
+| Backend | Wall time for that short request |
+| --- | ---: |
+| Original NVIDIA Vulkan settings | 60.67 s and 59.98 s |
+| CPU | 3.72 s |
+| NVIDIA Vulkan with cooperative matrix 2 disabled | 2.65 s |
+
+The modified GPU path also processed a 1,900-token prompt plus eight reply
+tokens in 5.39 seconds. The runtime selects `GGML_VK_DISABLE_COOPMAT2=1` for
+NVIDIA Vulkan, leaving Play on CPU. Repeat this comparison when changing
+drivers, hardware or the bundled backend.
+
+The installed OS was V1.032. These candidate clients ran in a separate
+desktop-user session against a warm local server in General. The agent
+replay allowed only a small set of inspections. Elapsed time includes the
+SSH connection for the first terminal request.
+
+| Client and task | First answer text | Complete |
+| --- | ---: | ---: |
+| Terminal review with health check and coding questions | 1.15 s | 16.47 s |
+| AI Chat short question | 1.09 s | 2.39 s |
+| AI Chat follow-up | 0.40 s | 2.18 s |
+
+The agent reported 16 checks passing, answered a follow-up rating question
+and returned a small Python function and assertion in chat-only mode. The
+rating is a subjective model response. Advice about performance still needs
+independent measurement. The AI Chat harness used the production request
+and event code without a window. Visible rendering and cold-start latency
+on the installed update remain to be checked.
+
+`make linux-ai-test` checks fragmented Unicode replies, permission changes,
+approval and rejection of a broker retry using a fixture, command timeout
+and cancellation. An interrupted response, token limit or late HTTP failure
+must never release a command. A retry after a successful write can only ask
+for the answer. The CLI fallback lacks a reliable stop reason and runs in
+answers-only mode. Shell approval modes do not provide network isolation.

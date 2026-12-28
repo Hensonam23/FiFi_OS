@@ -1,0 +1,76 @@
+/* Exercise production request generation and fragmented server events.
+ * With --live, also use the client's unmodified async path on the laptop. */
+#define main aichat_app_main
+#include "../../fifi/apps/aichat/aichat.c"
+#undef main
+#include <assert.h>
+
+static long elapsed_ms(struct timespec start) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - start.tv_sec)*1000 + (now.tv_nsec - start.tv_nsec)/1000000;
+}
+
+static void live(const char *input) {
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    msgs_add(ROLE_USER, input);
+    ai_start();
+    assert(g_ai_pipe >= 0);
+    long first = -1;
+    while (g_ai_pipe >= 0) {
+        struct pollfd p = {g_ai_pipe, POLLIN, 0};
+        assert(poll(&p, 1, 65000) > 0);
+        char buf[1024];
+        ssize_t n = read(g_ai_pipe, buf, sizeof buf);
+        if (n == 0) { ai_finish(); break; }
+        assert(n > 0);
+        ai_append(buf, (size_t)n);
+        if (g_reply_len && first < 0) first = elapsed_ms(start);
+    }
+    printf("first=%ldms total=%ldms reply=%s\n", first, elapsed_ms(start), g_reply);
+    assert(first >= 0 && g_done && !g_invalid && !g_limited);
+}
+
+int main(int argc, char **argv) {
+    msgs_add(ROLE_AI, "local greeting");
+    if (argc == 2 && !strcmp(argv[1],"--live")) {
+        signal(SIGCHLD, SIG_DFL);
+        live("What is a frame rate? Explain in one short sentence.");
+        live("In one sentence, how do I measure it?");
+    } else {
+        msgs_add(ROLE_USER, "test \"quotes\"\n");
+        FILE *fp = tmpfile();
+        assert(fp && write_request(fp));
+        char request[4096] = {0};
+        assert(fread(request, 1, sizeof request - 1, fp) > 0);
+        fclose(fp);
+        assert(!strstr(request,"local greeting") && strstr(request,"\"stream\":true"));
+        assert(strstr(request,"\"role\":\"user\",\"content\":\"test \\\"quotes\\\"\\n\""));
+        const char stream[] =
+            "data: {\"delta\":{\"role\":\"assistant\",\"content\":null}}\n\n"
+            "data: {\"delta\":{\"content\":\"Hello\"}}\n\n"
+            "data: {\"delta\":{\"content\":\" 世界\\n\"}}\r\n\r\n"
+            "data: {\"delta\":{\"content\":\"  code\"}}\n\n";
+        for (size_t i=0; i<sizeof stream-1; i++) ai_append(stream+i,1);
+        assert(!g_done && !strcmp(g_reply, "Hello 世界\n  code"));
+        const char unicode[] = "data: {\"delta\":{\"content\":\"\\u00e9\\u4e16\\ud83d\\ude00\"}}\n\n";
+        ai_append(unicode, sizeof unicode-1);
+        assert(!g_invalid && !strcmp(g_reply,"Hello 世界\n  codeé世😀"));
+        const char end[] = "data: {\"finish_reason\": \"length\"}\n\ndata: [DONE]\n\n";
+        ai_append(end, sizeof end - 1);
+        assert(g_done && g_limited);
+        g_done = false;
+        const char broken[] = "data: {\"delta\":{\"content\":\"unfinished\\ud800\"}}\n\n";
+        ai_append(broken, sizeof broken-1);
+        assert(g_invalid && !strcmp(g_reply,"Hello 世界\n  codeé世😀"));
+        g_invalid = false;
+        memset(g_line,'x',sizeof g_line);
+        g_line_len = sizeof g_line - 1;
+        ai_append("x",1);
+        assert(g_invalid);
+        puts("[chat-test] private request, streamed whitespace, Unicode and incomplete replies PASS");
+    }
+    for (int i=0; i<g_nmsgs; i++) free(g_msgs[i].text);
+    return 0;
+}

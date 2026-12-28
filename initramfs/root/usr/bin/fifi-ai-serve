@@ -27,7 +27,7 @@ SRV=/usr/bin/llama-server
 THREADS=$(nproc 2>/dev/null || echo 4)
 [ "$THREADS" -gt 8 ] && THREADS=8
 START_PROFILE=$(cat "$AI_PROFILE" 2>/dev/null || echo general)
-DEVICE=$(ai_choose_device "$SRV")
+ai_select_device "$SRV"
 
 start_server() {
     set -- --device "$DEVICE"

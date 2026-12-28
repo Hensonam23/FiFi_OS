@@ -274,7 +274,7 @@ What was built at each stage, and what still has to happen for v1.0 and beyond. 
 - [x] Gamepad status in Settings: shows Connected/None in Gaming section
 - [x] IPC window close button: red X in top-right of each app window
 - [x] IPC window z-ordering: click-to-front with repaint, topmost window wins hit-test
-- [x] IPC taskbar buttons: each open IPC app gets a taskbar button
+- [x] IPC taskbar buttons reuse existing pins for matching windows
 - [x] IPC window minimize: hide window, restore via taskbar button click
 - [x] F-key pass-through: F1-F4 always reach GUI even when IPC app has keyboard focus
 - [x] Screen blanking: display goes black after 5 minutes idle, any input wakes it
@@ -486,13 +486,33 @@ FiFi OS is built with three equal priorities: gaming performance, security, and 
 
 ## Built-in AI
 
-A local AI assistant with no cloud, no account, and no data leaving the machine. It runs a small language model (via llama.cpp) entirely on your hardware, useful for help with the terminal, writing, and security analysis. Completely optional and completely offline. Chat from the terminal with `ai` or `fifi-ai`, run the agentic mode with `fifi-agent`, or keep a resident model loaded with `fifi-ai-serve`. It is a desktop/laptop feature by design and is omitted from future mobile builds.
+FiFi runs the selected language model locally with llama.cpp. No cloud
+account is required. Use AI Chat or `fifi-ai` for conversation, or open
+`fifi-agent` in a terminal to work with files, launch apps and inspect the
+computer. AI Chat and the terminal agent share the resident model and show
+text as it arrives. Play keeps its GPU available for games.
 
-`fifi-agent --capabilities` reports its actual user identity, writable home,
-available tools and system-broker availability. The agent can inspect the
-system, edit user files and launch installed apps, with changes following the
-selected confirmation mode. Command results include real exit status; long
-commands and captured output are bounded. `/reset` starts a fresh conversation.
+Type `/permissions` in the agent to see the current mode and change it for
+this session.
+
+| Command | What the agent can do |
+| --- | --- |
+| `/permissions chat` | Answer without running shell commands |
+| `/permissions confirm` | Ask before every command |
+| `/permissions ask` | Run basic inspections and ask before other commands. This is the default |
+| `/permissions auto` | Run desktop-user commands, including writes, after enabling this mode. Some commands still prompt |
+
+Inference uses the local machine. Shell commands have the desktop user's
+access to files and the network. Command checks are heuristics. Use `chat`
+to disable commands or `confirm` to review each one. The agent has no general
+root access. For a denied Wi-Fi scan it can offer the supported system
+service action and wait for approval.
+
+`fifi-agent --capabilities` reports the user, home directory, available tools
+and system service. `/last` shows the most recent bounded command output.
+`/retry` resumes an interrupted reply. After an action it only requests the
+answer so the action cannot run twice. `/reset` clears the conversation.
+The standalone fallback only answers questions if the server cannot start.
 
 The pinned llama.cpp runtime uses Vulkan when a hardware device is available,
 preferring a discrete NVIDIA GPU on hybrid laptops. It fits the installed model
@@ -502,10 +522,10 @@ an active resident-server answer to finish, then releases its GPU memory;
 subsequent resident requests use the CPU until another profile is selected.
 Standalone CLI sessions keep their chosen device until they exit.
 
-On the RTX 4070 laptop, the existing Qwen2.5 14B model generated a short test
-answer at 10.7–11.7 tokens/second with the default GPU settings, compared with
-6.1 on the previous CPU runtime. This is a short generation benchmark, not a
-guarantee for every prompt. See [validation details](docs/AI_VALIDATION.md).
+On the RTX 4070 laptop, turning off one slow NVIDIA Vulkan operation reduced
+a short, uncached Qwen2.5 14B test from about 60 seconds to 2.65 seconds.
+Long answers still take time to generate. See
+[validation details](docs/AI_VALIDATION.md).
 
 ---
 

@@ -5,8 +5,7 @@
  * Shows a scrollable chat transcript with an input line at the bottom; Enter
  * sends. Talks to the resident local model server started by /usr/bin/
  * fifi-ai-serve (llama-server on http://127.0.0.1:8080) by POSTing JSON to
- * /completion via curl, run in a forked child so the UI stays responsive while
- * the model generates.
+ * /v1/chat/completions via curl. Display response chunks as they arrive.
  *
  * Build: gcc -O2 -static -o fifi-aichat aichat.c
  */
@@ -44,16 +43,14 @@
 #define MSG_GAP     12
 
 /* ── AI request plumbing ─────────────────────────────────────────────────── */
-#define REQ_PATH   "/tmp/fifi-aichat-req.json"
-#define NOSERVER_TAG "\x01NOSERVER"
 #define SYS_PROMPT \
     "You are FiFi, a friendly and concise assistant running fully offline on " \
     "the user's own PC. Keep answers short and to the point. IMPORTANT: you " \
     "are a text-only chat model with NO ability to run commands, install " \
     "software, change settings, or access files. Never claim to have performed " \
     "any such action. If asked to do something on the computer, briefly " \
-    "explain that you can only give step-by-step instructions the user can " \
-    "follow themselves."
+    "suggest fifi-agent in the terminal for actions with permission, then " \
+    "give concise instructions the user can follow themselves."
 
 /* ── Font (PSF1/PSF2) — same loader as fifi-terminal ─────────────────────── */
 static const char *FONT_PATHS[3] = {
@@ -195,8 +192,9 @@ static bool  g_stick       = true;   /* auto-follow bottom */
 static bool  g_thinking    = false;
 static int   g_ai_pipe     = -1;
 static pid_t g_ai_pid      = -1;
-static char *g_resp        = NULL;   /* accumulated child output */
-static size_t g_resp_len   = 0, g_resp_cap = 0;
+static char g_line[32768], g_reply[16384];
+static size_t g_line_len, g_reply_len;
+static bool g_done, g_limited, g_invalid;
 
 /* ── Word wrap ───────────────────────────────────────────────────────────── */
 typedef struct { const char *p; int len; } Line;
@@ -255,7 +253,7 @@ static int msg_height(const Msg *m) {
 static int content_height(void) {
     int h = 0;
     for (int i = 0; i < g_nmsgs; i++) h += msg_height(&g_msgs[i]) + MSG_GAP;
-    if (g_thinking) h += lh() * 2 + 2 * BUB_PAD + MSG_GAP;
+    if (g_thinking) h += msg_height(&(Msg){ROLE_AI, g_reply}) + MSG_GAP;
     return h;
 }
 
@@ -334,7 +332,7 @@ static void render(void) {
         int dots = (g_tick / 20) % 4;
         char buf[8] = "   ";
         for (int i = 0; i < dots && i < 3; i++) buf[i] = '.';
-        Msg tm = { ROLE_AI, buf };
+        Msg tm = { ROLE_AI, g_reply_len ? g_reply : buf };
         if (y <= bot) draw_bubble(y, &tm);
     }
 
@@ -369,7 +367,7 @@ static void render(void) {
     if (g_input_len == 0 && !g_thinking) {
         fb_str(txt_x, txt_y, "Type a message and press Enter", COL_PLACEHLD);
     } else if (g_thinking && g_input_len == 0) {
-        fb_str(txt_x, txt_y, "FiFi is thinking...", COL_PLACEHLD);
+        fb_str(txt_x, txt_y, g_reply_len ? "FiFi is answering..." : "FiFi is thinking...", COL_PLACEHLD);
     } else {
         int start = 0;
         if (g_input_len > avail_chars) start = g_input_len - avail_chars;
@@ -407,193 +405,164 @@ static void json_escape_to(FILE *fp, const char *s) {
     }
 }
 
-/* Extract the "content" string from a llama-server /completion JSON reply and
- * return a newly malloc'd, unescaped copy. NULL if not found. */
-static char *json_get_content(const char *json) {
-    const char *k = strstr(json, "\"content\"");
-    if (!k) return NULL;
-    k += 9;
-    while (*k && *k != ':') k++;
-    if (*k != ':') return NULL;
-    k++;
-    while (*k == ' ' || *k == '\t' || *k == '\n' || *k == '\r') k++;
-    if (*k != '"') return NULL;
-    k++;
-    size_t cap = 256, len = 0;
-    char *out = malloc(cap);
-    if (!out) return NULL;
-    while (*k && *k != '"') {
-        char ch;
-        if (*k == '\\') {
-            k++;
-            switch (*k) {
-            case 'n': ch = '\n'; break;
-            case 't': ch = '\t'; break;
-            case 'r': ch = '\r'; break;
-            case 'b': ch = '\b'; break;
-            case 'f': ch = '\f'; break;
-            case '/': ch = '/';  break;
-            case '"': ch = '"';  break;
-            case '\\': ch = '\\'; break;
-            case 'u': {
-                /* decode \uXXXX → UTF-8 (BMP only, good enough) */
-                if (!k[1] || !k[2] || !k[3] || !k[4]) { ch = '?'; break; }
-                char hex[5] = { k[1], k[2], k[3], k[4], 0 };
-                unsigned cp = (unsigned)strtol(hex, NULL, 16);
-                k += 4;
-                if (len + 4 >= cap) {
-                    cap *= 2;
-                    char *no = realloc(out, cap);
-                    if (!no) { free(out); return NULL; }
-                    out = no;
-                }
-                if (cp < 0x80) { out[len++] = (char)cp; }
-                else if (cp < 0x800) {
-                    out[len++] = (char)(0xC0 | (cp >> 6));
-                    out[len++] = (char)(0x80 | (cp & 0x3F));
-                } else {
-                    out[len++] = (char)(0xE0 | (cp >> 12));
-                    out[len++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                    out[len++] = (char)(0x80 | (cp & 0x3F));
-                }
-                k++;
-                continue;
-            }
-            default: ch = *k; break;
-            }
-            if (!*k) break;
-            k++;
-        } else {
-            ch = *k++;
-        }
-        if (len + 1 >= cap) {
-            cap *= 2;
-            char *no = realloc(out, cap);
-            if (!no) { free(out); return NULL; }
-            out = no;
-        }
-        out[len++] = ch;
-    }
-    out[len] = '\0';
-    /* trim leading whitespace/newlines the model may emit */
-    char *b = out;
-    while (*b == ' ' || *b == '\n' || *b == '\r' || *b == '\t') b++;
-    if (b != out) memmove(out, b, strlen(b) + 1);
-    /* trim trailing whitespace */
-    size_t l = strlen(out);
-    while (l > 0 && (out[l-1] == ' ' || out[l-1] == '\n' || out[l-1] == '\r' || out[l-1] == '\t'))
-        out[--l] = '\0';
-    return out;
+/* One SSE event from the local server. Match a key followed by a colon,
+ * allowing JSON whitespace (including in the finish reason). */
+static const char *json_field(const char *json, const char *key) {
+    const char *p = strstr(json, key);
+    if (!p) return NULL;
+    p += strlen(key);
+    p += strspn(p, " \t\r\n");
+    if (*p++ != ':') return NULL;
+    return p + strspn(p, " \t\r\n");
 }
 
-/* ── Build the request body file from conversation history ───────────────── */
-static void write_request_file(void) {
-    FILE *fp = fopen(REQ_PATH, "w");
-    if (!fp) return;
-    fputs("{\"prompt\":\"", fp);
-    json_escape_to(fp, SYS_PROMPT);
-    /* include a trailing window of history to stay within context */
-    int start = 0;
-    if (g_nmsgs > 16) start = g_nmsgs - 16;
-    for (int i = start; i < g_nmsgs; i++) {
-        json_escape_to(fp, g_msgs[i].role == ROLE_USER ? "\nUser: " : "\nAssistant: ");
-        json_escape_to(fp, g_msgs[i].text);
+static bool hex_quad(const char *s, unsigned *v) {
+    *v = 0;
+    for (int i = 0; i < 4; ++i) {
+        char c = s[i];
+        if (c >= '0' && c <= '9') *v = *v * 16 + (c - '0');
+        else if (c >= 'a' && c <= 'f') *v = *v * 16 + (c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') *v = *v * 16 + (c - 'A' + 10);
+        else return false;
     }
-    json_escape_to(fp, "\nAssistant:");
-    fputs("\",\"n_predict\":400,\"temperature\":0.4,\"stop\":[\"\\nUser:\"]}", fp);
-    fclose(fp);
+    return true;
 }
 
-/* ── Launch an async AI request in a child process ───────────────────────── */
-static void write_pipe_all(int fd, const void *data, size_t length) {
-    const uint8_t *bytes = data;
-    while (length > 0) {
-        ssize_t written = write(fd, bytes, length);
-        if (written > 0) {
-            bytes += written;
-            length -= (size_t)written;
-        } else if (written < 0 && errno == EINTR) {
-            continue;
-        } else {
+/* A decoded delta cannot be larger than its encoded JSON string. Append
+ * in place and publish the new length only after the closing quote. */
+static bool append_content(const char *s) {
+    if (*s++ != '"') return false;
+    size_t n = g_reply_len;
+    while (*s && *s != '"') {
+        if (n >= sizeof g_reply - 1 || (unsigned char)*s < 32) return false;
+        if (*s != '\\') { g_reply[n++] = *s++; continue; }
+        switch (*++s) {
+        case 'n': g_reply[n++] = '\n'; break;
+        case 't': g_reply[n++] = '\t'; break;
+        case 'r': g_reply[n++] = '\r'; break;
+        case 'b': g_reply[n++] = '\b'; break;
+        case 'f': g_reply[n++] = '\f'; break;
+        case '/': case '"': case '\\': g_reply[n++] = *s; break;
+        case 'u': {
+            unsigned cp, low;
+            if (!hex_quad(s+1, &cp) || !cp) return false;
+            s += 4;
+            if (cp >= 0xd800 && cp <= 0xdbff) {
+                if (s[1] != '\\' || s[2] != 'u' || !hex_quad(s+3, &low) ||
+                    low < 0xdc00 || low > 0xdfff) return false;
+                cp = 0x10000 + (cp - 0xd800) * 1024 + low - 0xdc00;
+                s += 6;
+            } else if (cp >= 0xdc00 && cp <= 0xdfff) return false;
+            int extra = cp < 128 ? 0 : cp < 2048 ? 1 : cp < 65536 ? 2 : 3;
+            if (n + extra + 1 >= sizeof g_reply) return false;
+            unsigned lead = extra == 1 ? 0xc0 : extra == 2 ? 0xe0 : extra == 3 ? 0xf0 : 0;
+            g_reply[n++] = (char)(lead | (cp >> (6 * extra)));
+            while (extra) g_reply[n++] = (char)(0x80 | ((cp >> (6 * --extra)) & 63));
             break;
         }
+        default: return false;
+        }
+        ++s;
     }
+    if (*s != '"') return false;
+    g_reply[g_reply_len = n] = '\0';
+    return true;
+}
+
+/* Only send whole exchanges that fit in a bounded recent history. Keep the
+ * greeting out of the prompt. No chat data in argv or a shared temp path. */
+static bool write_request(FILE *fp) {
+    fputs("{\"messages\":[{\"role\":\"system\",\"content\":\"", fp);
+    json_escape_to(fp, SYS_PROMPT);
+    fputs("\"}", fp);
+    int start = g_nmsgs;
+    size_t budget = 6000;
+    while (start > 0 && g_nmsgs - start < 15) {
+        size_t n = strlen(g_msgs[start-1].text);
+        if (n > budget) break;
+        budget -= n;
+        --start;
+    }
+    while (start < g_nmsgs && g_msgs[start].role != ROLE_USER) ++start;
+    for (int i = start; i < g_nmsgs; ++i) {
+        fprintf(fp, ",{\"role\":\"%s\",\"content\":\"",
+                g_msgs[i].role == ROLE_USER ? "user" : "assistant");
+        json_escape_to(fp, g_msgs[i].text);
+        fputs("\"}", fp);
+    }
+    fputs("],\"stream\":true,\"cache_prompt\":true,\"max_tokens\":512,\"temperature\":0.4}", fp);
+    return !ferror(fp) && fflush(fp) == 0 && fseek(fp, 0, SEEK_SET) == 0;
 }
 
 static void ai_start(void) {
-    write_request_file();
     int pfd[2];
     if (pipe(pfd) < 0) { msgs_add(ROLE_AI, "(internal error: pipe failed)"); return; }
-
     pid_t pid = fork();
     if (pid < 0) { close(pfd[0]); close(pfd[1]); msgs_add(ROLE_AI, "(internal error: fork failed)"); return; }
     if (pid == 0) {
-        /* child */
         close(pfd[0]);
-        /* make our write end stdout so popen'd curl streams straight through */
-        dup2(pfd[1], 1);
-        if (pfd[1] != 1) close(pfd[1]);
-        /* ensure the resident server is up (warms/reuses the model) */
-        int rc = system("fifi-ai-serve >/dev/null 2>&1");
-        if (rc != 0) {
-            /* server unavailable / no model installed */
-            const char *tag = NOSERVER_TAG;
-            write_pipe_all(1, tag, strlen(tag));
-            _exit(0);
-        }
-        FILE *fp = popen("curl -s -m 600 -X POST "
-                         "http://127.0.0.1:8080/completion "
-                         "-H 'Content-Type: application/json' "
-                         "--data-binary @" REQ_PATH, "r");
-        if (fp) {
-            char buf[4096]; size_t n;
-            while ((n = fread(buf, 1, sizeof buf, fp)) > 0) write_pipe_all(1, buf, n);
-            pclose(fp);
-        }
-        _exit(0);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(1);
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
+        if (system("fifi-ai-serve >/dev/null 2>&1") != 0) _exit(100);
+        FILE *fp = tmpfile();
+        if (!fp || !write_request(fp) || dup2(fileno(fp), STDIN_FILENO) < 0) _exit(1);
+        if (fileno(fp) != STDIN_FILENO) fclose(fp);
+        execlp("curl", "curl", "-q", "--noproxy", "*", "-fsN", "-m", "180",
+               "http://127.0.0.1:8080/v1/chat/completions",
+               "-H", "Content-Type: application/json", "--data-binary", "@-", (char *)NULL);
+        _exit(1);
     }
-    /* parent */
     close(pfd[1]);
     fcntl(pfd[0], F_SETFL, O_NONBLOCK);
     g_ai_pipe = pfd[0];
-    g_ai_pid  = pid;
+    g_ai_pid = pid;
     g_thinking = true;
-    free(g_resp); g_resp = NULL; g_resp_len = g_resp_cap = 0;
+    g_line_len = g_reply_len = 0;
+    g_reply[0] = 0;
+    g_done = g_limited = g_invalid = false;
 }
 
+/* curl -N may split an event anywhere, including inside a UTF-8 character.
+ * Wait for a whole SSE line before decoding it and repaint once per read. */
 static void ai_append(const char *buf, size_t n) {
-    if (g_resp_len + n + 1 > g_resp_cap) {
-        size_t nc = g_resp_cap ? g_resp_cap * 2 : 4096;
-        while (nc < g_resp_len + n + 1) nc *= 2;
-        char *nr = realloc(g_resp, nc);
-        if (!nr) return;
-        g_resp = nr; g_resp_cap = nc;
+    for (size_t i = 0; i < n && !g_done && !g_invalid; ++i) {
+        if (buf[i] != '\n') {
+            if (g_line_len + 1 >= sizeof g_line) { g_invalid = true; break; }
+            g_line[g_line_len++] = buf[i];
+            continue;
+        }
+        if (g_line_len && g_line[g_line_len-1] == '\r') --g_line_len;
+        g_line[g_line_len] = 0;
+        g_line_len = 0;
+        if (strncmp(g_line, "data: ", 6)) continue;
+        const char *data = g_line + 6;
+        if (!strcmp(data, "[DONE]")) { g_done = true; break; }
+        const char *finish = json_field(data, "\"finish_reason\"");
+        if (finish && !strncmp(finish, "\"length\"", 8)) g_limited = true;
+        const char *content = json_field(data, "\"content\"");
+        if (content && strncmp(content, "null", 4) && !append_content(content)) {
+            g_reply[g_reply_len] = 0;
+            g_invalid = true;
+        }
     }
-    memcpy(g_resp + g_resp_len, buf, n);
-    g_resp_len += n;
-    g_resp[g_resp_len] = '\0';
 }
 
 static void ai_finish(void) {
-    if (g_ai_pid > 0) { int st; waitpid(g_ai_pid, &st, 0); }
+    int st = -1;
+    if (g_ai_pid > 0) {
+        while (waitpid(g_ai_pid, &st, 0) < 0 && errno == EINTR) {}
+    }
     if (g_ai_pipe >= 0) { close(g_ai_pipe); g_ai_pipe = -1; }
     g_ai_pid = -1;
     g_thinking = false;
-
-    if (g_resp && strncmp(g_resp, NOSERVER_TAG, strlen(NOSERVER_TAG)) == 0) {
-        msgs_add(ROLE_AI,
-            "No local AI model is available yet. Open a terminal and run "
-            "'fifi-ai-install' to download one, then try again.");
-    } else if (g_resp && g_resp_len > 0) {
-        char *content = json_get_content(g_resp);
-        if (content && content[0]) { msgs_add(ROLE_AI, content); }
-        else msgs_add(ROLE_AI, "(no response from the model)");
-        free(content);
-    } else {
-        msgs_add(ROLE_AI, "(no response - the model server may not be running)");
+    if (g_reply_len) msgs_add(ROLE_AI, g_reply);
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 100) {
+        msgs_add(ROLE_AI, "Could not start the local model. Check installation with fifi-ai-install.");
+    } else if (st != 0 || !g_done || !g_reply_len || g_invalid) {
+        msgs_add(ROLE_AI, "The local response was interrupted. Please try again.");
+    } else if (g_limited) {
+        msgs_add(ROLE_AI, "Reply length limit reached. Ask me to continue.");
     }
-    free(g_resp); g_resp = NULL; g_resp_len = g_resp_cap = 0;
-    g_stick = true;
 }
 
 /* ── Send the current input line ─────────────────────────────────────────── */
@@ -650,6 +619,7 @@ int main(void) {
 
     int sock = fifi_app_ipc_connect(DEF_WIN_W, DEF_WIN_H, "FiFi AI");
     if (sock < 0) return 1;
+    fcntl(sock, F_SETFD, FD_CLOEXEC);
 
     {
         uint8_t hdr[8] = {0};
@@ -750,7 +720,9 @@ int main(void) {
             char buf[4096];
             ssize_t n;
             bool eof = false;
+            size_t before = g_reply_len;
             while ((n = read(g_ai_pipe, buf, sizeof buf)) > 0) ai_append(buf, (size_t)n);
+            if (g_reply_len != before) dirty = true;
             if (n == 0) eof = true;
             else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) eof = true;
             if (eof) { ai_finish(); dirty = true; }

@@ -28,6 +28,26 @@ grep -q 'exit_status=42' "$TMP/failed"
 FIFI_AGENT_COMMAND_TIMEOUT=1 run_cmd 'sleep 5' > "$TMP/timed"
 grep -q 'timed out' "$TMP/timed"
 
+MODE=confirm
+run_cmd 'echo never' </dev/null > "$TMP/refused"
+grep -q 'declined' "$TMP/refused"
+MODE=chat
+run_cmd "$cmd" <<<Y > "$TMP/chat"
+grep -q 'chat only' "$TMP/chat"
+MODE=auto
+run_cmd 'fifi-admin wifi scan wlan0' </dev/null > "$TMP/broker"
+grep -q 'declined' "$TMP/broker"
+[[ "$(broker_retry 'fifi-wifi-ctl scan wlan0')" = 'fifi-admin wifi scan wlan0' ]]
+for cmd in 'fifi-wifi-ctl scan wlan0;id' 'cat /etc/shadow' 'fifi-wifi-ctl scan ../../bad'; do
+    if broker_retry "$cmd"; then exit 1; fi
+done
+[[ -z "$(extract $'RUN: touch bad\nDONE: do not run')" ]]
+[[ -z "$(extract $'Example:\nRUN: touch bad')" ]]
+[[ "$(extract $'DONE: first\nsecond\n  third')" = $'DONE: first\nsecond\n  third' ]]
+printf 'OUTPUT: [exit_status=0]\napparmor="ALLOWED"\napparmor="DENIED"\n' |
+    compact_output 0 1 > "$TMP/audit"
+grep -q '1 AppArmor ALLOWED' "$TMP/audit"
+grep -q 'apparmor="DENIED"' "$TMP/audit"
 # A real JSON consumer checks both request escaping and decoded model replies.
 python3 - "$FIFI_AGENT_JSON" <<'PY'
 import json,subprocess,sys,os,shutil
@@ -45,23 +65,42 @@ for engine in engines:
   assert awk('decode',response).stdout.decode()==text
  for bad in (b'{"error":"unavailable"}',b'{"content":"unfinished',b'{"content":"\\ud800"}'):
   assert awk('decode',bad).returncode!=0
+ import tempfile,pathlib
+ with tempfile.TemporaryDirectory() as d:
+  reply=pathlib.Path(d)/'reply'
+  def stream(parts,finish='stop',end=True):
+   reply.unlink(missing_ok=True)
+   data=''.join('data: '+json.dumps({'choices':[{'finish_reason':None,'delta':{'content':part}}]})+'\r\n\r\n' for part in parts)
+   data+='data: '+json.dumps({'choices':[{'delta':{},'finish_reason':finish}]})+'\n\n'
+   if end: data+='data: [DONE]\n\n'
+   return subprocess.run(engine+['-v','mode=stream','-v','replypath='+str(reply),'-f',path],
+                         input=data.encode(),capture_output=True,env={**os.environ,'LC_ALL':'C'})
+  s=stream([None,'DO','NE: ','Test\n','  😀\x1b'])
+  assert s.returncode==0 and reply.read_text()=='DONE: Test\n  😀' and s.stdout.decode()=='FiFi> Test\n  😀\n',s
+  s=stream(['RU','N: echo ','hello'])
+  assert s.returncode==0 and not s.stdout and reply.read_text()=='RUN: echo hello'
+  for args in [(['RUN: touch file'],'stop',False),(['RUN: head'],'length'),(['RUN: echo x'],None),
+               (['RUN: pwd\nid'],),(['RUN: pwd\x1b'],),(['RUN: '],),(['RUN: '+'x'*33000],)]:
+   assert stream(*args).returncode!=0 and not reply.exists(),args
 PY
 fifi-ai-serve() { echo http://127.0.0.1:8080; }
 SERVER=http://127.0.0.1:8080
 SYS='Inspect this machine; use real output.'
 curl() {
-    local body='' output=''
+    local body='' bypass=''
+    [[ $1 = -q ]] || return 1
     while (($#)); do
-        case "$1" in --data-binary) body=$2; shift;; -o) output=$2; shift;; esac
+        case "$1" in --data-binary) body=$2; shift;; --noproxy) bypass=$2; shift;; esac
         shift
     done
-    printf '%s' "$body" > "$TMP/request.json"
-    printf '{"choices":[{"message":{"content":"DONE: checked"}}]}' > "$output"
+    [[ "$body" = '@-' && "$bypass" = '*' ]] || return 1
+    cat > "$TMP/request.json"
+    printf '%s\n' 'data: {"choices":[{"delta":{"content":"DONE: checked"},"finish_reason":"stop"}]}' 'data: [DONE]'
 }
 [[ "$(server_turn 'User: inspect files with "quotes" and backslashes \ now')" = 'DONE: checked' ]]
 python3 - "$TMP/request.json" <<'PY'
 import json,sys
-r=json.load(open(sys.argv[1])); assert r['messages'][0]['role']=='system'
+r=json.load(open(sys.argv[1])); assert r['messages'][0]['role']=='system' and r['stream'] is True
 assert r['messages'][1]['role']=='user' and '"quotes"' in r['messages'][1]['content']
 PY
 curl() { return 22; }
@@ -81,10 +120,19 @@ cat > "$TMP/bin/curl" <<'MOCK'
 n=$(cat "$FAKE_CALLS" 2>/dev/null || echo 0); n=$((n+1))
 printf '%s' "$n" > "$FAKE_CALLS"
 while [ "$#" -gt 0 ]; do
-    case "$1" in -o) output=$2; shift;; --data-binary) printf '%s' "$2" > "$FAKE_REQUEST"; shift;; esac
+    case "$1" in --data-binary) [ "$2" = '@-' ] || exit 1; cat > "$FAKE_REQUEST"; shift;; esac
     shift
 done
-cp "$FAKE_RESPONSES/$n.json" "$output"
+python3 - "$FAKE_RESPONSES/$n.json" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+c=r['choices'][0]; msg=c['message']['content']
+for piece in (msg[:2],msg[2:5],msg[5:]):
+ print('data:',json.dumps({'choices':[{'delta':{'content':piece},'finish_reason':None}]}),end='\n\n')
+print('data:',json.dumps({'choices':[{'delta':{},'finish_reason':c['finish_reason']}]}),end='\n\n')
+print('data: [DONE]\n')
+sys.exit(r.get('curl_exit',0))
+PY
 MOCK
 chmod 755 "$TMP/bin/"*
 export FAKE_CALLS="$TMP/calls" FAKE_RESPONSES="$TMP/responses" FAKE_REQUEST="$TMP/full-request.json"
@@ -123,6 +171,58 @@ TERM=xterm sh "$ROOT/initramfs/root/usr/bin/fifi-agent" 'write the fixture file'
 [[ ! -e "$TMP/user-file" ]]
 grep -q 'response was incomplete' "$TMP/incomplete"
 echo '[agent-session-test] full loop confirms writes and rejects incomplete model commands PASS'
+
+run_session() {
+    rm -f "$FAKE_CALLS"
+    PATH="$TMP/bin:$PATH" FIFI_AI_DIR="$TMP/model" \
+    FIFI_AGENT_SUPPORT="$ROOT/initramfs/root/usr/share/fifi/agent-support.sh" \
+    TERM=xterm sh "$ROOT/initramfs/root/usr/bin/fifi-agent" > "$TMP/session" 2>&1
+}
+fixture() {
+    python3 - "$FAKE_RESPONSES/$1.json" "$2" "${3:-0}" <<'PY'
+import json,sys
+with open(sys.argv[1],'w') as f:
+ json.dump({'choices':[{'message':{'content':sys.argv[2]},'finish_reason':'stop'}],'curl_exit':int(sys.argv[3])},f)
+PY
+}
+# curl can fail even after it wrote [DONE]. A successful old turn must never
+# supply the next turn's status. Retry only the explanation after a write.
+fixture 1 "RUN: printf x >> '$TMP/user-file'"
+fixture 2 "RUN: printf y >> '$TMP/user-file'" 18
+fixture 3 $'DONE: recovered\n  with indentation'
+run_session <<< $'write\nY\n/retry\n/exit'
+[[ "$(cat "$TMP/user-file")" = x ]]
+[[ "$(grep -c 'FiFi> recovered' "$TMP/session")" = 1 ]]
+grep -q '^  with indentation' "$TMP/session"
+grep -q 'response was incomplete' "$TMP/session"
+grep -q 'No more commands allowed' "$FAKE_REQUEST"
+python3 -c 'import json,sys; assert "RUN:" not in json.load(open(sys.argv[1]))["grammar"]' "$FAKE_REQUEST"
+fixture 1 'RUN: echo should-not-execute'
+fixture 2 'DONE: declined inspection'
+run_session <<< $'/permissions confirm\ninspect\nN\n/last\n/exit'
+grep -q 'Run it?' "$TMP/session"
+grep -q 'declined by user' "$TMP/session"
+run_session <<< $'/permissions chat\ninspect\n/exit'
+grep -q 'It was not run' "$TMP/session"
+[[ "$(cat "$FAKE_CALLS")" = 1 ]]
+cat > "$TMP/broker-runner" <<'MOCK'
+#!/bin/sh
+case "$2" in
+    'fifi-wifi-ctl scan wlan0') echo 'OUTPUT: [exit_status=1] Permission denied';;
+    'fifi-admin wifi scan wlan0') echo 'OUTPUT: [exit_status=0] scan complete';;
+    *) exit 1;;
+esac
+MOCK
+chmod 755 "$TMP/broker-runner"
+fixture 1 'RUN: fifi-wifi-ctl scan wlan0'
+fixture 2 'DONE: scan result'
+FIFI_AGENT_EXEC="$TMP/broker-runner" run_session <<< $'scan\nY\nY\n/exit'
+grep -q 'Access denied' "$TMP/session"
+grep -q 'scan complete' "$TMP/session"
+FIFI_AGENT_EXEC="$TMP/broker-runner" run_session <<< $'scan\nY\nN\n/exit'
+grep -q 'declined by user' "$TMP/session"
+if grep -q 'scan complete' "$TMP/session"; then exit 1; fi
+echo '[agent-session-test] permission changes, broker approval and retry without replay PASS'
 
 # The slower CLI fallback must receive the task, rather than an option that
 # overwrote the shell function's positional arguments during device selection.
