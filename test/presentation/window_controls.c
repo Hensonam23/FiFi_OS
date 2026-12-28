@@ -31,12 +31,12 @@ uint32_t console_font_width(void) { return 8; }
 uint32_t gui_theme_accent(void) { return 0x4080ff; }
 
 uint64_t desk_left(void) { return 0; }
-uint64_t desk_top(void) { return 76; }
-uint64_t desk_maxtop(void) { return 0; }
+static uint64_t top_inset = 76;
+uint64_t desk_top(void) { return top_inset; }
 uint64_t desk_right(void) { return 1920; }
 uint64_t desk_bot(void) { return 1032; }
 uint64_t desk_availw(void) { return 1920; }
-uint64_t desk_avail(void) { return 956; }
+uint64_t desk_avail(void) { return desk_bot() - desk_top(); }
 uint32_t console_font_height(void) { return 20; }
 void gui_wl_raise(void) {}
 void mouse_warp(int32_t x, int32_t y) { (void)x; (void)y; }
@@ -138,6 +138,18 @@ int main(void) {
     g_wl_minimized = false;
     assert(wayland_fullscreen_visible());
     web->fullscreen = false; web->z = 2;
+    /* Browser uses the same toplevel ID as Office, with its own decoration. */
+    request(browser, web->xdg_toplevel_id, XDG_TOPLEVEL_SET_MAXIMIZED, NULL, 0);
+    assert(web->maximized && web->y == 76 && web->h == 956 && !main->maximized);
+    request(browser, web->xdg_toplevel_id, XDG_TOPLEVEL_SET_FULLSCREEN, NULL, 0);
+    assert(web->fullscreen && web->y == 0 && web->h == 1080);
+    top_inset = 0; wayland_work_area_changed();
+    assert(web->fullscreen && web->h == 1080);
+    top_inset = 76;
+    request(browser, web->xdg_toplevel_id, XDG_TOPLEVEL_UNSET_FULLSCREEN, NULL, 0);
+    assert(!web->fullscreen && web->y == 76 && web->h == 956);
+    request(browser, web->xdg_toplevel_id, XDG_TOPLEVEL_UNSET_MAXIMIZED, NULL, 0);
+    assert(!web->maximized && web->y == 200 && web->h == 600);
     wl_surface_t *content = calloc(1, sizeof *content);
     assert(content);
     content->surface_id = 100; content->is_subsurface = true;
@@ -162,10 +174,19 @@ int main(void) {
     assert(main->w == 900 && main->h == 500);
 
     click(1148, 184);  /* maximize */
-    assert(main->maximized && main->x == 0 && main->y == SSD_TITLE_H);
-    assert(main->w == 1920 && main->h == 1000);
+    assert(main->maximized && main->x == 0 && main->y == 76 + SSD_TITLE_H);
+    assert(main->w == 1920 && main->y + main->h == 1032);
+    top_inset = 0; wayland_work_area_changed();
+    assert(main->y == SSD_TITLE_H && main->h == 1000);
+    top_inset = 76; wayland_work_area_changed();
+    assert(main->y == 76 + SSD_TITLE_H && main->y + main->h == 1032);
+    request(office, main->xdg_toplevel_id, XDG_TOPLEVEL_SET_FULLSCREEN, NULL, 0);
+    assert(!ssd_decorated(main) && main->y == 0 && main->h == 1080);
+    request(office, main->xdg_toplevel_id, XDG_TOPLEVEL_UNSET_FULLSCREEN, NULL, 0);
+    assert(ssd_decorated(main) && main->y == 76 + SSD_TITLE_H && main->y + main->h == 1032);
     main->own_w = main->w; main->own_h = main->h; /* client's resized commit */
-    click(1868, 16);   /* restore */
+    click(1868, 16); assert(main->maximized); /* top bar cannot restore */
+    click(1868, 76 + 16); /* titlebar restore */
     assert(!main->maximized && main->x == 200 && main->y == 200);
     assert(main->w == 1000 && main->h == 600);
     main->own_w = main->w; main->own_h = main->h;

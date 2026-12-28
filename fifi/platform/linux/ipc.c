@@ -43,7 +43,7 @@ typedef struct {
     uint64_t content_serial; /* unique across reconnects that reuse a client slot */
     uint64_t instance_id;
     bool     snapped;
-    bool     maximized;    /* fully maximized (zone 3) — top status bar auto-hides */
+    bool     maximized;    /* fully maximized within the desktop work area */
     uint32_t pre_snap_x, pre_snap_y, pre_snap_w, pre_snap_h;
     char     title[64];
     char     app_id[64];    /* executable identity from the authenticated peer */
@@ -130,42 +130,27 @@ static void scale_buf(const uint32_t *src, uint32_t sw, uint32_t sh,
     }
 }
 
-/* Apply a snap zone to client i (1=left half, 2=right half, 3=maximize) */
+extern uint64_t desk_left(void), desk_top(void), desk_bot(void);
+extern uint64_t desk_availw(void), desk_avail(void);
+
+/* The drag preview and the final window must occupy the same work area. */
+static void ipc_snap_bounds(int zone, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
+    *x = (uint32_t)desk_left(); *y = (uint32_t)desk_top();
+    *w = (uint32_t)desk_availw(); *h = (uint32_t)desk_avail();
+    if (zone == 1) *w /= 2;
+    if (zone == 2) { *x += *w / 2; *w -= *w / 2; }
+}
+
 static void ipc_apply_snap(int i, int zone) {
     ipc_client_t *c = &g_clients[i];
-    /* Snap within the desktop work area (shared struts) so an IPC app window
-     * never overlaps the panel, whichever edge it's on. */
-    extern uint64_t desk_left(void); extern uint64_t desk_top(void);
-    extern uint64_t desk_availw(void); extern uint64_t desk_avail(void);
-    extern uint64_t desk_bot(void); extern bool statusbar_bottom(void);
-    extern bool g_theme_statusbar_on(void);
-    uint32_t dl = (uint32_t)desk_left(),  dt = (uint32_t)desk_top();
-    uint32_t dw = (uint32_t)desk_availw(), dh = (uint32_t)desk_avail();
-    /* When a top status bar is present it auto-hides on maximize, so a maximized
-     * window fills from the very top edge (y=0) down to the dock. */
-    bool top_bar = g_theme_statusbar_on() && !statusbar_bottom();
-    uint32_t maxtop = top_bar ? 0u : dt;
-    uint32_t maxh   = (uint32_t)desk_bot() - maxtop;
-
     if (!c->snapped) {
         c->pre_snap_x = c->win_x;
         c->pre_snap_y = c->win_y;
         c->pre_snap_w = c->win_w;
         c->pre_snap_h = c->win_h;
     }
-    c->maximized = false;
-    switch (zone) {
-    case 1:  /* left half */
-        c->win_x = dl;          c->win_y = dt; c->win_w = dw / 2;      c->win_h = dh;
-        break;
-    case 2:  /* right half */
-        c->win_x = dl + dw / 2; c->win_y = dt; c->win_w = dw - dw / 2; c->win_h = dh;
-        break;
-    case 3:  /* maximize — fill to the top edge, bar auto-hides */
-        c->win_x = dl;          c->win_y = maxtop; c->win_w = dw;      c->win_h = maxh;
-        c->maximized = true;
-        break;
-    }
+    ipc_snap_bounds(zone, &c->win_x, &c->win_y, &c->win_w, &c->win_h);
+    c->maximized = zone == 3;
     c->snapped = true;
 
     /* Allocate or reallocate scaled display buffer */
@@ -181,12 +166,21 @@ static void ipc_apply_snap(int i, int zone) {
     ipc_send(c, IPC_WIN_RESIZE, rsz, sizeof(rsz));
 }
 
+void ipc_work_area_changed(void) {
+    for (int i = 0; i < IPC_MAX_APPS; ++i) {
+        ipc_client_t *c = &g_clients[i];
+        if (!c->active || c->fd < 0 || !c->win_w) continue;
+        if (c->maximized) ipc_apply_snap(i, 3);
+        else if (c->win_y < desk_top()) c->win_y = (uint32_t)desk_top();
+    }
+}
+
 /* Restore a snapped window to its pre-snap dimensions */
 static void ipc_unsnap(int i) {
     ipc_client_t *c = &g_clients[i];
     if (!c->snapped) return;
     c->win_x = c->pre_snap_x;
-    c->win_y = c->pre_snap_y;
+    c->win_y = c->pre_snap_y < desk_top() ? (uint32_t)desk_top() : c->pre_snap_y;
     c->win_w = c->pre_snap_w;
     c->win_h = c->pre_snap_h;
     c->snapped = false;
@@ -205,15 +199,6 @@ static void ipc_unsnap(int i) {
     g_ipc_needs_redraw = true;
     uint16_t rsz[2] = { (uint16_t)c->win_w, (uint16_t)c->win_h };
     ipc_send(c, IPC_WIN_RESIZE, rsz, sizeof(rsz));
-}
-
-/* True when any live, non-minimized IPC app window is maximized. Used by the
- * kernel-side any_window_maximized() to auto-hide the top status bar. */
-bool ipc_any_maximized(void) {
-    for (int i = 0; i < IPC_MAX_APPS; i++)
-        if (g_clients[i].active && g_clients[i].maximized && !g_clients[i].minimized)
-            return true;
-    return false;
 }
 
 /* ── Send a message to an app ────────────────────────────────────────────── */
@@ -271,6 +256,7 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
         uint32_t max_y = (fb_h > tb_h + req_h) ? fb_h - tb_h - req_h : 0;
         if (c->win_x + req_w > fb_w) c->win_x = max_x;
         if (c->win_y + req_h + tb_h > fb_h) c->win_y = max_y;
+        if (c->win_y < desk_top()) c->win_y = (uint32_t)desk_top();
         g_cascade_x = (g_cascade_x + 28u > 168u) ? 0u : g_cascade_x + 28u;
         g_cascade_y = (g_cascade_y + 28u > 168u) ? 0u : g_cascade_y + 28u;
         c->snapped = false;
@@ -929,13 +915,8 @@ void ipc_overdraw_top(void) {
 void ipc_draw_overlays(void) {
     /* ── Snap preview overlay while dragging ─────────────────────────────── */
     if (g_snap_preview && g_drag_idx >= 0) {
-        uint32_t fb_w  = (uint32_t)console_fb_width();
-        uint32_t fb_h  = (uint32_t)console_fb_height();
-        uint32_t tb_h  = 32u;
-        uint32_t vis_h = fb_h > tb_h ? fb_h - tb_h : fb_h;
-        uint32_t px = 0, py = 0, pw = fb_w, ph = vis_h;
-        if (g_snap_preview == 1) { pw = fb_w / 2; }
-        else if (g_snap_preview == 2) { px = fb_w / 2; pw = fb_w - fb_w / 2; }
+        uint32_t px, py, pw, ph;
+        ipc_snap_bounds(g_snap_preview, &px, &py, &pw, &ph);
         /* Semi-transparent blue overlay: draw a 4-px border */
         uint32_t ov = 0x603878d8u;  /* semi-transparent blue */
         console_fill_rect(px,          py,          pw, 4u,  ov);
@@ -1023,15 +1004,15 @@ bool ipc_drag_update(int32_t mx, int32_t my, bool lbtn) {
 
     int32_t new_x = mx - g_drag_ox;
     int32_t new_y = my - g_drag_oy;
-    uint32_t fb_h2 = (uint32_t)console_fb_height();
+    uint32_t fb_h2 = (uint32_t)desk_bot();
     uint32_t fb_w2 = (uint32_t)console_fb_width();
-    uint32_t ipc_status_h = 20u;  /* STATUS_H: status bar at top */
+    uint32_t ipc_status_h = (uint32_t)desk_top();
     if (new_x < 0) new_x = 0;
     if (new_y < (int32_t)ipc_status_h) new_y = (int32_t)ipc_status_h;
     /* Clamp so window can't go fully off-screen right or bottom */
     uint32_t min_vis = (uint32_t)IPC_DRAG_STRIP;
     if (new_x + (int32_t)min_vis > (int32_t)fb_w2) new_x = (int32_t)fb_w2 - (int32_t)min_vis;
-    if (new_y + (int32_t)min_vis > (int32_t)(fb_h2 - 32u)) new_y = (int32_t)(fb_h2 - 32u) - (int32_t)min_vis;
+    if (new_y + (int32_t)min_vis > (int32_t)fb_h2) new_y = (int32_t)fb_h2 - (int32_t)min_vis;
     if ((uint32_t)new_x != c->win_x || (uint32_t)new_y != c->win_y) {
         c->win_x = (uint32_t)new_x;
         c->win_y = (uint32_t)new_y;
@@ -1210,7 +1191,9 @@ bool ipc_resize_update(int32_t mx, int32_t my, bool lbtn) {
     if (g_resize_do_h && g_resize_do_top) {
         int32_t h = (int32_t)g_resize_h0 - dy;
         new_h = h < IPC_MIN_WIN_H ? IPC_MIN_WIN_H : (uint32_t)h;
-        new_y = (uint32_t)((int32_t)g_resize_y0 + (int32_t)g_resize_h0 - (int32_t)new_h);
+        uint32_t bottom = g_resize_y0 + g_resize_h0, top = (uint32_t)desk_top();
+        if (bottom > top && new_h > bottom - top) new_h = bottom - top;
+        new_y = bottom > new_h ? bottom - new_h : top;
     }
     if (new_x != c->win_x) c->win_x = new_x;
     if (new_y != c->win_y) c->win_y = new_y;

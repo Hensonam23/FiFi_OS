@@ -966,6 +966,37 @@ static void toplevel_request_close(wl_client_t *c, wl_surface_t *s) {
     wl_client_flush(c);
 }
 
+/* Both client and server decorations fit inside the same reserved work area.
+ * Fullscreen clients explicitly bypass this until they leave fullscreen. */
+static void wl_maxarea(bool decorated, int32_t *mx, int32_t *my, int32_t *mw, int32_t *mh) {
+    extern uint64_t desk_left(void), desk_top(void), desk_availw(void), desk_avail(void);
+    int32_t chrome = decorated ? SSD_TITLE_H : 0;
+    *mx = (int32_t)desk_left();
+    *my = (int32_t)desk_top() + chrome;
+    *mw = (int32_t)desk_availw();
+    *mh = (int32_t)desk_avail() - chrome;
+}
+
+static void wl_configure_maximized(wl_client_t *c, wl_surface_t *s) {
+    if (s->fullscreen) return;
+    int32_t w, h;
+    wl_maxarea(s->ssd, &s->x, &s->y, &w, &h);
+    send_toplevel_configure(c, s, w, h, XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
+}
+
+void wayland_work_area_changed(void) {
+    for (int ci = 0; ci < MAX_WL_CLIENTS; ++ci) {
+        wl_client_t *c = &g_wl_clients[ci];
+        if (!c->active) continue;
+        for (int oi = 0; oi < c->n_objs; ++oi) {
+            if (c->objs[oi].type != OBJ_SURFACE) continue;
+            wl_surface_t *s = c->objs[oi].data;
+            if (s && s->maximized && s->xdg_toplevel_id && !s->pending_destroy)
+                wl_configure_maximized(c, s);
+        }
+    }
+}
+
 /* Decide + apply FiFi chrome for the rootful X screen based on which app fifi-run
  * launched (/tmp/fifi-x11-title). Apps with no window frame of their own
  * (LibreOffice's "gen" VCL is just a menu bar) get an SSD titlebar with working
@@ -977,8 +1008,6 @@ static void toplevel_request_close(wl_client_t *c, wl_surface_t *s) {
  * later) — not only from the initial "Xwayland on :0" toplevel-title event, which
  * can fire at XWayland boot before any app, when the file is still empty. */
 static void xwl_root_apply_chrome(wl_client_t *c, wl_surface_t *s) {
-    extern uint64_t desk_maxtop(void); extern uint64_t desk_left(void);
-    extern uint64_t desk_availw(void); extern uint64_t desk_bot(void);
     if (!s || !s->is_xwl_root || s->ssd) return;   /* n/a or already decorated */
     char appnm[64] = "";
     FILE *tf = fopen("/tmp/fifi-x11-title", "r");
@@ -986,14 +1015,7 @@ static void xwl_root_apply_chrome(wl_client_t *c, wl_surface_t *s) {
     if (!(strstr(appnm, "LibreOffice") || strstr(appnm, "libreoffice"))) return;
     s->ssd = true;
     s->maximized = true;
-    s->x = (int32_t)desk_left();
-    /* Reserve SSD_TITLE_H at the top for the FiFi titlebar; the X content sits
-     * just below it and ssd_draw_chrome paints the bar in the strip above. */
-    s->y = (int32_t)desk_maxtop() + SSD_TITLE_H;
-    send_toplevel_configure(c, s,
-        (int32_t)desk_availw(),
-        (int32_t)(desk_bot() - desk_maxtop() - SSD_TITLE_H),
-        XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
+    wl_configure_maximized(c, s);
     wl_client_flush(c);
 }
 
@@ -1013,7 +1035,8 @@ static void deco_grant_ssd(wl_client_t *c, wl_surface_t *s) {
     int h = wl_begin_msg(c, s->deco_id, ZXDG_TL_DECO_CONFIGURE);
     wl_push_u32(c, ZXDG_DECO_MODE_SERVER);
     wl_end_msg(c, h);
-    send_xdg_surface_configure(c, s);
+    if (s->maximized && !s->fullscreen) wl_configure_maximized(c, s);
+    else send_xdg_surface_configure(c, s);
     wl_client_flush(c);
 }
 
@@ -1028,7 +1051,8 @@ static void deco_grant_csd(wl_client_t *c, wl_surface_t *s) {
         wl_push_u32(c, ZXDG_DECO_MODE_CLIENT);
         wl_end_msg(c, h);
     }
-    send_xdg_surface_configure(c, s);
+    if (s->maximized && !s->fullscreen) wl_configure_maximized(c, s);
+    else send_xdg_surface_configure(c, s);
     wl_client_flush(c);
 }
 
@@ -1041,7 +1065,7 @@ static void deco_grant_csd(wl_client_t *c, wl_surface_t *s) {
  * So: decorate if the center is opaque, OR it's transparent but smaller than the
  * full display (a real window, not the phantom host). */
 static bool ssd_decorated(const wl_surface_t *s) {
-    if (!s || !s->ssd || s->is_popup || s->is_subsurface || !wl_is_toplevel_role(s))
+    if (!s || !s->ssd || s->fullscreen || s->is_popup || s->is_subsurface || !wl_is_toplevel_role(s))
         return false;
     if (xwl_root_empty(s)) return false;   /* empty XWayland root: not shown */
     if (!s->mapped || s->minimized || !s->own_pix || s->own_w < 8 || s->own_h < 8)
@@ -1247,24 +1271,6 @@ static void wl_toplevel_raise(wl_surface_t *s) {
         s->z = g_wl_z_next++;
 }
 
-/* Maximized geometry for a Wayland toplevel = the desktop work area minus the
- * SSD titlebar (which sits above the content). Reads the shared desk_* struts so
- * a maximized window fills exactly the area not covered by the panel, on any
- * edge — the taskbar is never overlapped. */
-static void wl_maxarea(int32_t *mx, int32_t *my, int32_t *mw, int32_t *mh) {
-    extern uint64_t desk_left(void); extern uint64_t desk_maxtop(void);
-    extern uint64_t desk_availw(void); extern uint64_t desk_bot(void);
-    /* Fill to the top edge (the top bar auto-hides on maximize): the SSD titlebar
-     * sits in the SSD_TITLE_H strip above the content, so content starts at
-     * maxtop + SSD_TITLE_H and runs down to the dock. */
-    int32_t top = (int32_t)desk_maxtop();
-    *mx = (int32_t)desk_left();
-    *my = top + SSD_TITLE_H;
-    *mw = (int32_t)desk_availw();
-    *mh = (int32_t)desk_bot() - top - SSD_TITLE_H;
-    if (*mw < 200) *mw = 200;
-    if (*mh < 200) *mh = 200;
-}
 static int32_t  g_prev_mx = -1, g_prev_my = -1;
 static uint8_t  g_prev_btns = 0;
 static void wl_toplevel_set_minimized(wl_client_t *c, wl_surface_t *s, bool m);
@@ -1277,14 +1283,13 @@ static int32_t  g_iop_sx, g_iop_sy; /* mouse pos at op start */
 static int32_t  g_iop_ox, g_iop_oy, g_iop_ow, g_iop_oh;  /* surface geom at op start */
 static uint32_t g_iop_edges;        /* resize edges */
 
-/* Find the wl_surface_t + its client index that owns a given xdg_toplevel id. */
-static wl_surface_t *find_surface_by_toplevel(uint32_t tl_id, int *out_ci) {
-    for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
-        for (int oi = 0; oi < g_wl_clients[ci].n_objs; oi++) {
-            if (g_wl_clients[ci].objs[oi].type != OBJ_SURFACE) continue;
-            wl_surface_t *s = g_wl_clients[ci].objs[oi].data;
-            if (s && s->xdg_toplevel_id == tl_id) { if (out_ci) *out_ci = ci; return s; }
-        }
+/* Object IDs are local to a connection. A browser and a document can
+ * both use the same ID, even while one of them is fullscreen. */
+static wl_surface_t *find_surface_by_toplevel(wl_client_t *c, uint32_t id) {
+    for (int i = 0; i < c->n_objs; i++) {
+        if (c->objs[i].type != OBJ_SURFACE) continue;
+        wl_surface_t *s = c->objs[i].data;
+        if (s && s->xdg_toplevel_id == id) return s;
     }
     return NULL;
 }
@@ -1547,13 +1552,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                                     send_toplevel_configure(c, s, nw, nh, 0, 0);
                                 }
                             }
-                            /* Keep FLOATING SSD windows on-screen (titlebar below the
-                             * top bar, body above the dock). A maximized/fullscreen
-                             * window is deliberately placed at the max area (its titlebar
-                             * fills the auto-hidden top-bar strip, e.g. the rootful X
-                             * screen at desk_maxtop()+SSD_TITLE_H), so this clamp must NOT
-                             * shove it down — that both hid it under a gap and moved the
-                             * titlebar hit region away from where it's drawn. */
+                            /* Floating clients can exceed the area they requested.
+                             * Preserve the explicit maximized/fullscreen configure. */
                             if (!s->maximized && !s->fullscreen) {
                                 if (s->x + s->own_w > g_w) s->x = g_w - s->own_w;
                                 if (s->x < 0) s->x = 0;
@@ -2027,22 +2027,10 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                                  * app's own window shows and no strip is wasted at the
                                  * top. xwm sizes the X screen to desk_availw() x
                                  * desk_avail() to match. */
-                                extern uint64_t desk_maxtop(void); extern uint64_t desk_left(void);
-                                extern uint64_t desk_availw(void); extern uint64_t desk_bot(void);
                                 (void)appnm;
-                                /* Default: borderless, filling to the top edge (the top
-                                 * bar auto-hides while a maximized X app is up). The
-                                 * X-root toplevel was created at the ~78%/88% cascade
-                                 * size, so send a MAXIMIZED configure to make XWayland
-                                 * resize its rootful output to fill the work area. */
                                 s->maximized = true;
                                 s->ssd = false;
-                                s->x = (int32_t)desk_left();
-                                s->y = (int32_t)desk_maxtop();
-                                send_toplevel_configure(c, s,
-                                    (int32_t)desk_availw(),
-                                    (int32_t)(desk_bot() - desk_maxtop()),
-                                    XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
+                                wl_configure_maximized(c, s);
                                 /* Upgrade to a FiFi titlebar if the launched app has no
                                  * frame of its own (LibreOffice). No-op here when the
                                  * app isn't up yet (title file empty at XWayland boot);
@@ -2056,7 +2044,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             }
         } else if (opcode == XDG_TOPLEVEL_MOVE) {
             /* Interactive move: args = seat(4), serial(4). Start tracking the drag. */
-            int mci = -1; wl_surface_t *s = find_surface_by_toplevel(obj_id, &mci);
+            int mci = (int)(c - g_wl_clients);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
             if (s && !s->maximized && !s->fullscreen) {
                 g_iop = 1; g_iop_ci = mci; g_iop_sid = s->surface_id;
                 g_iop_sx = g_prev_mx; g_iop_sy = g_prev_my;
@@ -2065,7 +2054,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
         } else if (opcode == XDG_TOPLEVEL_RESIZE && args_len >= 12) {
             /* Interactive resize: args = seat(4), serial(4), edges(4). */
             uint32_t edges; memcpy(&edges, args + 8, 4);
-            int mci = -1; wl_surface_t *s = find_surface_by_toplevel(obj_id, &mci);
+            int mci = (int)(c - g_wl_clients);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
             if (s && !s->maximized && !s->fullscreen) {
                 g_iop = 2; g_iop_ci = mci; g_iop_sid = s->surface_id;
                 g_iop_sx = g_prev_mx; g_iop_sy = g_prev_my;
@@ -2073,30 +2063,25 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                 g_iop_edges = edges;
             }
         } else if (opcode == XDG_TOPLEVEL_SET_MAXIMIZED) {
-            wl_surface_t *s = find_surface_by_toplevel(obj_id, NULL);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
             if (s && !s->maximized) {
                 if (!s->fullscreen) { s->restore_x = s->x; s->restore_y = s->y;
                                       s->restore_w = s->w; s->restore_h = s->h; }
-                /* Fill the work area to the top edge (bar auto-hides), NOT the whole
-                 * framebuffer — the dock stays uncovered. */
-                extern uint64_t desk_left(void); extern uint64_t desk_maxtop(void);
-                extern uint64_t desk_availw(void); extern uint64_t desk_bot(void);
-                int32_t mtop = (int32_t)desk_maxtop();
                 s->maximized = true;
-                s->x = (int32_t)desk_left(); s->y = mtop;
-                send_toplevel_configure(c, s, (int32_t)desk_availw(),
-                                        (int32_t)(desk_bot() - mtop),
-                                        XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
+                s->half_snapped = false;
+                wl_configure_maximized(c, s);
             }
         } else if (opcode == XDG_TOPLEVEL_UNSET_MAXIMIZED) {
-            wl_surface_t *s = find_surface_by_toplevel(obj_id, NULL);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
             if (s && s->maximized) {
                 s->maximized = false;
-                s->x = s->restore_x; s->y = s->restore_y;
-                send_toplevel_configure(c, s, s->restore_w, s->restore_h, 0, 0);
+                if (!s->fullscreen) {
+                    s->x = s->restore_x; s->y = s->restore_y;
+                    send_toplevel_configure(c, s, s->restore_w, s->restore_h, 0, 0);
+                }
             }
         } else if (opcode == XDG_TOPLEVEL_SET_FULLSCREEN) {
-            wl_surface_t *s = find_surface_by_toplevel(obj_id, NULL);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
             if (s && !s->fullscreen) {
                 if (!s->maximized) { s->restore_x = s->x; s->restore_y = s->y;
                                      s->restore_w = s->w; s->restore_h = s->h; }
@@ -2104,11 +2089,11 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                 send_toplevel_configure(c, s, g_w, g_h, XDG_TOPLEVEL_STATE_FULLSCREEN, 0);
             }
         } else if (opcode == XDG_TOPLEVEL_UNSET_FULLSCREEN) {
-            wl_surface_t *s = find_surface_by_toplevel(obj_id, NULL);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
             if (s && s->fullscreen) {
                 s->fullscreen = false;
-                if (s->maximized) { s->x = 0; s->y = 0;
-                    send_toplevel_configure(c, s, g_w, g_h, XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
+                if (s->maximized) {
+                    wl_configure_maximized(c, s);
                 } else {
                     s->x = s->restore_x; s->y = s->restore_y;
                     send_toplevel_configure(c, s, s->restore_w, s->restore_h, 0, 0);
@@ -3218,13 +3203,13 @@ void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
                         bar_s->restore_x = bar_s->x; bar_s->restore_y = bar_s->y;
                         bar_s->restore_w = bar_s->own_w; bar_s->restore_h = bar_s->own_h;
                         bar_s->maximized = true;
-                        int32_t Mx, My, Mw, Mh; wl_maxarea(&Mx, &My, &Mw, &Mh);
+                        int32_t Mx, My, Mw, Mh; wl_maxarea(true, &Mx, &My, &Mw, &Mh);
                         bar_s->x = Mx; bar_s->y = My;
                         send_toplevel_configure(bc, bar_s, Mw, Mh,
                                                 XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
                     } else {
                         bar_s->maximized = false;
-                        int32_t Mx, My, Mw, Mh; wl_maxarea(&Mx, &My, &Mw, &Mh);
+                        int32_t Mx, My, Mw, Mh; wl_maxarea(true, &Mx, &My, &Mw, &Mh);
                         int32_t rw = bar_s->restore_w, rh = bar_s->restore_h;
                         if (rw < 200 || rh < 200 || rw >= g_w * 9 / 10 || rh >= g_h * 85 / 100) {
                             rw = Mw * 80 / 100; rh = Mh * 85 / 100;
@@ -3267,13 +3252,13 @@ void wayland_send_mouse(int32_t mx, int32_t my, uint8_t btns,
                                 bar_s->restore_w = bar_s->own_w; bar_s->restore_h = bar_s->own_h;
                             }
                             bar_s->maximized = true; bar_s->half_snapped = false;
-                            int32_t Mx, My, Mw, Mh; wl_maxarea(&Mx, &My, &Mw, &Mh);
+                            int32_t Mx, My, Mw, Mh; wl_maxarea(true, &Mx, &My, &Mw, &Mh);
                             bar_s->x = Mx; bar_s->y = My;
                             send_toplevel_configure(bc, bar_s, Mw, Mh,
                                                     XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
                         } else {
                             bar_s->maximized = false; bar_s->half_snapped = false;
-                            int32_t Mx, My, Mw, Mh; wl_maxarea(&Mx, &My, &Mw, &Mh);
+                            int32_t Mx, My, Mw, Mh; wl_maxarea(true, &Mx, &My, &Mw, &Mh);
                             int32_t rw = bar_s->restore_w, rh = bar_s->restore_h;
                             /* If the saved restore size is missing or itself
                              * near-fullscreen, fall back to a centered windowed size. */
@@ -3551,23 +3536,6 @@ bool wayland_fullscreen_visible(void) {
         }
     }
     return front && front->fullscreen;
-}
-
-/* Hidden XWayland roots and minimized sessions do not reserve desktop space. */
-bool wayland_any_maximized(void) {
-    if (g_wl_minimized) return false;
-    for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
-        if (!g_wl_clients[ci].active) continue;
-        for (int oi = 0; oi < g_wl_clients[ci].n_objs; oi++) {
-            if (g_wl_clients[ci].objs[oi].type != OBJ_SURFACE) continue;
-            wl_surface_t *s = g_wl_clients[ci].objs[oi].data;
-            if (!s || !s->maximized || s->minimized || !s->mapped ||
-                s->pending_destroy) continue;
-            if (xwl_root_empty(s)) continue;   /* no X app actually showing */
-            return true;
-        }
-    }
-    return false;
 }
 
 bool wayland_has_focus(void) {
@@ -4093,14 +4061,8 @@ bool wayland_snap_focused(int zone) {
     if (!s || s->fullscreen) return false;
     /* Snap within the desktop work area so a snapped/maximized Wayland window
      * never overlaps the panel on any edge. */
-    extern uint64_t desk_left(void); extern uint64_t desk_top(void);
-    extern uint64_t desk_availw(void); extern uint64_t desk_avail(void);
-    int32_t wx  = (int32_t)desk_left();
-    int32_t top = (int32_t)desk_top() + SSD_TITLE_H;
-    int32_t ww  = (int32_t)desk_availw();
-    int32_t wh  = (int32_t)desk_avail() - SSD_TITLE_H;
-    if (ww < 200) ww = g_w;
-    if (wh < 200) wh = g_h;
+    int32_t wx, top, ww, wh;
+    wl_maxarea(s->ssd, &wx, &top, &ww, &wh);
     if (zone == 0) {
         if (s->maximized || s->half_snapped) {
             s->maximized = false; s->half_snapped = false;

@@ -698,11 +698,7 @@ uint64_t desk_right(void);
 uint64_t desk_availw(void);            /* usable desktop width */
 bool     statusbar_bottom(void);       /* status bar relocated to bottom (top panel) */
 uint64_t statusbar_y(void);            /* status bar top Y */
-bool     any_window_maximized(void);   /* a maximized window => top bar auto-hides */
 bool     gui_fullscreen_active(void); /* foreground fullscreen content owns panel input */
-uint64_t desk_maxtop(void);            /* top edge a maximized window fills to (0 if top bar) */
-extern bool g_statusbar_reveal;        /* cursor at top edge: reveal the hidden bar */
-extern bool g_statusbar_overlay;       /* draw_status_bar in overlay mode (no wallpaper repaint) */
 uint64_t vpanel_logo_y(void);          /* vertical dock: logo square Y */
 uint64_t vpanel_fav_y0(void);          /* vertical dock: first favorite Y */
 void     taskbar_draw_vertical(void);

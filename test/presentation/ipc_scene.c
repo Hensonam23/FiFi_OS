@@ -4,12 +4,11 @@
 #include "../../fifi/platform/linux/ipc.c"
 
 uint64_t desk_left(void) { return 0; }
-uint64_t desk_top(void) { return 0; }
+static uint64_t top_inset = 12;
+uint64_t desk_top(void) { return top_inset; }
 uint64_t desk_bot(void) { return 128; }
 uint64_t desk_availw(void) { return 256; }
-uint64_t desk_avail(void) { return 128; }
-bool statusbar_bottom(void) { return false; }
-bool g_theme_statusbar_on(void) { return false; }
+uint64_t desk_avail(void) { return desk_bot()-desk_top(); }
 uint32_t gui_next_z(void) { static uint32_t z; return ++z; }
 uint32_t gui_wl_z(void) { return 1; }
 void gui_spawn_app_with_arg(const char *p, const char *a) { (void)p; (void)a; }
@@ -89,6 +88,16 @@ int main(void) {
     /* A client-side alpha byte of zero is still opaque native XRGB. */
     b->minimized = true; render(); pixel(70, 80, 0xff0000);
     b->minimized = false;
+    ipc_apply_snap(1, 3);
+    assert(b->win_y == desk_top() && b->win_h == desk_avail());
+    assert(!ipc_topmost_z_at(200, 11) && ipc_topmost_z_at(200, 12));
+    render(); pixel(200, 6, 0);
+    top_inset = 0; ipc_work_area_changed();
+    assert(b->win_y == 0 && b->win_h == 128);
+    top_inset = 12; ipc_work_area_changed();
+    assert(b->win_y == 12 && b->win_h == 116);
+    ipc_unsnap(1);
+    assert(b->win_x == 45 && b->win_y == 45);
     /* Scaling updates the cached body and preserves window stacking. */
     ipc_apply_snap(1, 1); render(); pixel(70, 80, 0x00ff00);
     ipc_unsnap(1); render(); pixel(70, 80, 0x00ff00);

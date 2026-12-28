@@ -336,22 +336,10 @@ static int xwl_spawn(void) {
      * X-root border: borderless apps (Steam) sit flush at (0,0); FiFi-decorated
      * apps (LibreOffice) are placed at x=0 just below their titlebar. */
     uint32_t fw = console_fb_width(), fh = console_fb_height();
-    /* Size the X screen to the work area MINUS the FiFi titlebar, so a maximized
-     * app fills the space between the top bar and the taskbar exactly: the
-     * compositor places the X-root surface at desk_top()+SSD_TITLE_H with the
-     * titlebar in the SSD_TITLE_H strip above it. desk_availw()/desk_avail()
-     * already subtract the top status bar + bottom taskbar (+ floating-dock gap);
-     * they are valid here because xwm_init() runs after gui_init(). Fall back to
-     * font-metric reserves if the desktop layout isn't ready yet. */
-    extern uint64_t desk_bot(void);      /* work-area bottom (above the taskbar) */
-    extern uint64_t desk_maxtop(void);   /* top edge a maximized window fills to (0 if top bar) */
-    uint64_t aw = desk_availw();
-    /* A maximized X app fills from the top edge (the top status bar auto-hides on
-     * maximize) down to the dock, so size the rootful X screen to that full height,
-     * not just the between-bars work area. */
-    uint64_t ah = desk_bot() - desk_maxtop();
+    /* Match the maximized borderless X toplevel. Apps that request
+     * compositor decorations get a smaller configure for their titlebar. */
+    uint64_t aw = desk_availw(), ah = desk_avail();
     if (aw >= 320 && ah >= 240) {
-        /* Borderless X apps fill the whole screen (top edge to the taskbar). */
         s_screen_w = (int)aw;
         s_screen_h = (int)ah;
     } else {

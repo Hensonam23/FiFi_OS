@@ -129,8 +129,6 @@ uint64_t     g_resize_wh0 = 0;
 bool g_launcher_open = false;
 bool g_launcher_top  = false;   /* launcher anchored under the horizon-bar search field */
 bool g_help_open     = false;   /* Super+/ keyboard-shortcuts overlay */
-bool g_statusbar_reveal  = false;  /* cursor at top edge: reveal the auto-hidden top bar */
-bool g_statusbar_overlay = false;  /* draw_status_bar over windows (skip wallpaper repaint) */
 
 static void redraw_status_cluster(void) {
     if (g_theme.statusbar) draw_status_bar();
@@ -566,6 +564,7 @@ void gui_settings_poll_reload(void) {
     if (stat(FIFI_SETTINGS_PATH, &st) != 0) return;
     if (st.st_mtim.tv_sec == g_settings_mtime_sec &&
         st.st_mtim.tv_nsec == g_settings_mtime_nsec) return;
+    uint64_t left = desk_left(), top = desk_top(), w = desk_availw(), h = desk_avail();
     char old_font[sizeof g_font_saved_path];
     int  old_px = g_font_px;
     snprintf(old_font, sizeof old_font, "%s", g_font_saved_path);
@@ -585,6 +584,19 @@ void gui_settings_poll_reload(void) {
         gui_font_apply();
     }
 #endif
+    /* Refit open windows when Settings changes the reserved panel area. */
+    if (left != desk_left() || top != desk_top() || w != desk_availw() || h != desk_avail()) {
+        for (int i = 0; i < MAX_WINS; ++i) {
+            window_t *win = &g_wins[i];
+            if (!win->active || win->state != WIN_MAXIMIZED) continue;
+            win->x = desk_left(); win->y = desk_top();
+            win->w = desk_availw(); win->h = desk_avail();
+        }
+        __attribute__((weak)) void ipc_work_area_changed(void);
+        __attribute__((weak)) void wayland_work_area_changed(void);
+        if (ipc_work_area_changed) ipc_work_area_changed();
+        if (wayland_work_area_changed) wayland_work_area_changed();
+    }
     extern void full_redraw(void);
     full_redraw();
 }
@@ -984,14 +996,10 @@ void gui_on_tick(void) {
     bool btn_released = !lbtn && g_prev_lbtn;
     g_prev_lbtn = lbtn;
 
-    /* Top status-bar auto-reveal: while a window is maximized the top bar is hidden
-     * (the window fills to the top edge). Reveal it when the cursor touches the very
-     * top edge; keep it up while the cursor stays over the bar; hide once it leaves. */
     bool fullscreen = gui_fullscreen_active();
     static bool was_fullscreen;
     if (fullscreen != was_fullscreen) {
         was_fullscreen = fullscreen;
-        g_statusbar_reveal = false;
         g_panel_revealed = false;
         g_vol_popup_open = false;
         g_cal_popup_open = false;
@@ -1000,13 +1008,6 @@ void gui_on_tick(void) {
         g_tray_hover = -1;
         full_redraw();
     }
-    if (!fullscreen && g_theme.statusbar && !statusbar_bottom() && any_window_maximized()) {
-        bool want = g_statusbar_reveal ? ((uint64_t)my < STATUS_H) : (my <= 2);
-        if (want != g_statusbar_reveal) { g_statusbar_reveal = want; full_redraw(); }
-    } else if (g_statusbar_reveal) {
-        g_statusbar_reveal = false;
-    }
-
     /* Right-click: consumed from ring buffer so fast press/release isn't missed */
     int32_t rcx, rcy;
     bool rbtn_pressed = mouse_consume_rclick(&rcx, &rcy);

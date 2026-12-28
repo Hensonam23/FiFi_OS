@@ -22,13 +22,9 @@ static void draw_fifi_star(int64_t cx, int64_t cy, int64_t r, uint32_t col) {
  * system-profile pills (General/Build/Research/Play), and a right status cluster
  * (wifi · battery · clock). Matches the FiFi design language. */
 void draw_status_bar(void) {
-    if (!g_theme.statusbar) return;
-    /* Auto-hide when a window is maximized: in the normal (pre-window) pass, skip
-     * drawing so the maximized window fills all the way to the top edge. The bar is
-     * redrawn as an overlay (g_statusbar_overlay) only while the cursor rests at the
-     * very top edge. Zero the hit rects so a click on the covered area does nothing. */
-    if (gui_fullscreen_active() ||
-        (!statusbar_bottom() && any_window_maximized() && !g_statusbar_overlay)) {
+    /* Maximized windows reserve this strip. Fullscreen releases it and
+     * disables its click targets until the desktop panels return. */
+    if (!g_theme.statusbar || gui_fullscreen_active()) {
         g_bar_brand_x = 0; g_bar_brand_w = 0;
         g_bar_search_x = 0; g_bar_search_w = 0;
         for (int i = 0; i < FIFI_PROFILE_COUNT; i++) g_intent_w[i] = 0;
@@ -45,13 +41,9 @@ void draw_status_bar(void) {
     uint64_t fh   = console_font_height();
     uint64_t sby  = statusbar_y();
 
-    /* Repaint the wallpaper across the reserved strip so glass never accumulates.
-     * In overlay mode the bar floats over the maximized window, so blend directly
-     * over whatever is beneath (no wallpaper repaint) — full_redraw repaints the
-     * window under it each frame, so alpha never accumulates. */
-    if (!g_statusbar_overlay)
-        for (uint64_t r = 0; r < STATUS_H; r++)
-            console_fill_rect(0, sby + r, fb_w, 1u, desktop_bg_at(sby + r));
+    /* Repaint the strip before blending so the glass never accumulates. */
+    for (uint64_t r = 0; r < STATUS_H; r++)
+        console_fill_rect(0, sby + r, fb_w, 1u, desktop_bg_at(sby + r));
 
     /* Floating glass card. */
     uint64_t M = 16u, H = 44u;
@@ -1132,15 +1124,6 @@ void help_draw(void) {
  * never covered by IPC app framebuffers. */
 void gui_draw_popups(void) {
     if (!gui_fullscreen_active() && !g_dockctx_open) taskbar_window_tooltip();
-    /* Reveal the auto-hidden top bar as an overlay while the cursor is at the very
-     * top edge and a window is maximized. Drawn here (after the IPC blit) so it sits
-     * above IPC/Wayland app framebuffers, not behind them. */
-    if (!gui_fullscreen_active() && !statusbar_bottom() && g_theme.statusbar &&
-        any_window_maximized() && g_statusbar_reveal) {
-        g_statusbar_overlay = true;
-        draw_status_bar();
-        g_statusbar_overlay = false;
-    }
     if (g_launcher_open)  launcher_draw();
     if (g_vol_popup_open) vol_popup_draw();
     if (g_cal_popup_open) cal_popup_draw();
