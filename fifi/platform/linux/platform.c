@@ -459,31 +459,9 @@ bool net_send_eth(const uint8_t dst[6], uint16_t et,
 
 /* ── App spawning — fork+exec for IPC apps ────────────────────────────────── */
 
-static bool gui_app_runs_unprivileged(const char *path) {
-    const char *name;
-    if (!path) return false;
-    static const char app_library[] = "/fifi-data/apps/";
-    if (strncmp(path, app_library, sizeof(app_library) - 1) == 0)
-        return true;
-    name = strrchr(path, '/');
-    name = name ? name + 1 : path;
-    return strcmp(name, "fifi-terminal") == 0 ||
-           strcmp(name, "fifi-filebrowser") == 0 ||
-           strcmp(name, "fifi-editor") == 0 ||
-           strcmp(name, "fifi-calc") == 0 ||
-           strcmp(name, "fifi-imageviewer") == 0 ||
-           strcmp(name, "fifi-sysmon") == 0 ||
-           strcmp(name, "fifi-security") == 0 ||
-           strcmp(name, "fifi-wifi") == 0 ||
-           strcmp(name, "fifi-settings") == 0 ||
-           strcmp(name, "fifi-appstore") == 0 ||
-           strcmp(name, "fifi-browser") == 0 ||
-           strcmp(name, "fifi-installer") == 0 ||
-           strcmp(name, "fifi-aichat") == 0 ||
-           strcmp(name, "fifi-ai-serve") == 0 ||
-           strcmp(name, "fifi-gamepad") == 0 ||
-           strcmp(name, "fifi-proton") == 0;
-}
+#ifndef FIFI_USER_EXEC
+#define FIFI_USER_EXEC "/bin/fifi-user-exec"
+#endif
 
 void gui_spawn_app(const char *path) {
     signal(SIGCHLD, SIG_IGN);  /* auto-reap children */
@@ -493,15 +471,11 @@ void gui_spawn_app(const char *path) {
     const char *use = path;
     pid_t pid = fork();
     if (pid == 0) {
-        char *argv[] = { (char *)use, NULL };
-        if (gui_app_runs_unprivileged(path)) {
-            char *user_argv[] = {
-                "/bin/fifi-user-exec", (char *)use, NULL
-            };
-            execv(user_argv[0], user_argv);
-            _exit(127);
-        }
-        execv(use, argv);
+        /* Favorites and desktop shortcuts are user data. Every application,
+         * including an unrecognized/custom launcher, must drop privileges.
+         * A missing helper must never fall back to execution as root. */
+        char *user_argv[] = { FIFI_USER_EXEC, (char *)use, NULL };
+        execv(user_argv[0], user_argv);
         _exit(127);
     }
     if (pid > 0)
@@ -636,15 +610,8 @@ void gui_spawn_app_with_arg(const char *path, const char *arg) {
     signal(SIGCHLD, SIG_IGN);
     pid_t pid = fork();
     if (pid == 0) {
-        char *argv[] = { (char *)path, (char *)arg, NULL };
-        if (gui_app_runs_unprivileged(path)) {
-            char *user_argv[] = {
-                "/bin/fifi-user-exec", (char *)path, (char *)arg, NULL
-            };
-            execv(user_argv[0], user_argv);
-            _exit(127);
-        }
-        execv(path, argv);
+        char *user_argv[] = { FIFI_USER_EXEC, (char *)path, (char *)arg, NULL };
+        execv(user_argv[0], user_argv);
         _exit(127);
     }
     if (pid > 0)

@@ -77,6 +77,9 @@ void wayland_release_pointer_lock(void);
 void wayland_send_key(uint32_t evdev_key, uint32_t state);
 void wayland_track_key_state(uint32_t evdev_key, uint32_t state);
 bool wayland_has_focus(void);
+extern bool g_dockctx_open;
+int favbar_hit(int32_t, int32_t);
+int taskbar_task_hit(int32_t, int32_t);
 bool ipc_hit_test(int32_t mx, int32_t my);
 bool ipc_drag_update(int32_t mx, int32_t my, bool lbtn);
 bool ipc_try_close_at(int32_t mx, int32_t my);
@@ -941,6 +944,9 @@ int main(void) {
             extern bool wayland_any_mapped(void);
             static uint32_t gui_z, ipc_z;
             static bool wl_top;
+            /* Keep focus until the dock decides whether to minimize or raise. */
+            bool dock_press = (mlb || mrb) &&
+                (favbar_hit(mcx, mcy) >= 0 || taskbar_task_hit(mcx, mcy) >= 0);
 
             if (ipc_file_drag_active()) {
                 ipc_file_drag_update(mcx, mcy);
@@ -957,7 +963,7 @@ int main(void) {
             uint32_t wl_z  = wl_cover ? gui_wl_z() : 0;
             wl_top = wl_cover && wl_z >= gui_z && wl_z >= ipc_z;
 
-            if (mlb && !pb_l && !dragging && !resizing) {
+            if (mlb && !pb_l && !dragging && !resizing && !g_dockctx_open && !dock_press) {
                 if (wl_top) {
                     /* Click on the browser → raise it above the built-in/IPC windows
                      * and drop IPC focus. gui_on_tick() skips its own raise when the
@@ -992,7 +998,7 @@ int main(void) {
                  * previously this fired every loop iteration, flooding the focused app
                  * with ~125 identical mouse events/sec (wasted work + a framing-desync
                  * risk under load). */
-                if (had_input && ipc_keyboard_active() && !dragging && !resizing &&
+                if (had_input && !dock_press && !g_dockctx_open && ipc_keyboard_active() && !dragging && !resizing &&
                     !ipc_resize_active() && !ipc_press_suppressed(mlb))
                     ipc_send_focused_mouse(mcx, mcy, btns);
             }
@@ -1000,14 +1006,17 @@ int main(void) {
 
             /* Feed the browser input only when it is the topmost layer under the
              * cursor (so clicks on a raised built-in window over it don't leak). */
-            if (wayland_any_mapped() &&
+            if (!dock_press && !g_dockctx_open && wayland_any_mapped() &&
                 (wayland_pointer_locked() || wl_top ||
                  (gui_z == 0 && ipc_z == 0)))
                 wayland_send_mouse(mcx, mcy, btns, rel_dx, rel_dy,
                                    rel_dx_unaccel, rel_dy_unaccel);
             /* Scroll wheel → focused Wayland surface (browser). Consume it here so the
              * desktop/terminal don't also scroll from the same wheel motion. */
-            if (wayland_has_focus()) {
+            if (g_dockctx_open) {
+                extern int8_t mouse_consume_scroll(void);
+                (void)mouse_consume_scroll();
+            } else if (wayland_has_focus()) {
                 extern int8_t mouse_consume_scroll(void);
                 extern void wayland_send_scroll(int8_t dir);
                 int8_t sc = mouse_consume_scroll();
@@ -1066,7 +1075,14 @@ int main(void) {
                 keyboard_clear_state();
                 goto keyboard_done;
             }
-            if (ipc_keyboard_active() && !wayland_has_focus()) {
+            if (g_dockctx_open) {
+                int c;
+                while ((c = keyboard_try_getchar()) != -1) {
+                    clock_gettime(CLOCK_MONOTONIC, &g_last_input);
+                    if ((uint8_t)c == 0x96u) take_screenshot();
+                    if ((uint8_t)c == 0x9Cu) compositor_lock();
+                }
+            } else if (ipc_keyboard_active() && !wayland_has_focus()) {
                 int c;
                 while ((c = keyboard_try_getchar()) != -1) {
                     clock_gettime(CLOCK_MONOTONIC, &g_last_input);
@@ -1155,7 +1171,7 @@ int main(void) {
         {
             extern int keyboard_try_get_raw(uint16_t *code, uint8_t *state);
             uint16_t raw_code; uint8_t raw_state;
-            if (wayland_has_focus()) {
+            if (wayland_has_focus() && !g_dockctx_open) {
                 while (keyboard_try_get_raw(&raw_code, &raw_state))
                     wayland_send_key(raw_code, raw_state);
             } else {

@@ -94,7 +94,7 @@ Recent work:
 - **Game launch audio.** Steam forwards launch arguments and FiFi's PipeWire/Pulse socket into its runtime, so native games and Proton titles inherit working desktop audio instead of falling back to a silent ALSA device.
 - **Fullscreen X11 games.** SDL and Unity games that use override-redirect fullscreen windows now keep XWayland visible instead of running behind the desktop.
 - **Hybrid NVIDIA gaming.** FiFi builds NVIDIA's open modules against its exact kernel, bundles matching 64-bit and 32-bit GL/Vulkan userspace, and leaves Intel in charge of the desktop. The Play profile sends Steam games to the discrete GPU while other profiles allow the RTX GPU to runtime-suspend.
-- **Application dock.** Running apps use their own cached icons, including Steam, LibreWolf, and LibreOffice. Hover shows the window title; clicking still focuses or restores that window. Native app identities and installed desktop metadata keep icons stable when a page, document, or terminal title changes. The same window hit regions serve horizontal and vertical docks.
+- **Application dock.** Opening a pinned app keeps its existing icon. Click to focus, minimize or restore, or cycle through multiple windows. Right-click for window actions, pinning and **Open another**. Other apps use their own cached icons, including Steam, LibreWolf, and LibreOffice. Hover shows the window title; clicking still focuses or restores that window. Native app identities and installed desktop metadata keep icons stable when a page, document, or terminal title changes. The same window hit regions serve horizontal and vertical docks.
 - **LibreOffice window controls.** Native Wayland LibreOffice now gets the server-drawn frame it requests, with working minimize, maximize/restore, and close. Decoration negotiation preserves the selected window size and keeps the titlebar clear of the top panel. Minimizing one document leaves other windows visible; its taskbar button restores it. Close preserves LibreOffice's unsaved-document prompt. LibreWolf keeps its own controls and Steam keeps its own chrome.
 - **Speaker mute key.** The dedicated media key toggles hardware playback mute, restores the previous volume and channel-switch states, and ignores held-key repeats. Volume adjustments unmute playback; the toggle stays out of application and terminal input.
 - **YouTube playback compatibility.** LibreWolf uses a temporary fingerprint-resistance exception only for YouTube and its embedded-player domains while Mozilla bug 2101361 remains open. Global fingerprint resistance and content-blocking choices are preserved. IANA timezone data keeps browser time handling consistent with the desktop's existing Pacific clock. See [browser validation](docs/BROWSER_VALIDATION.md).
@@ -372,6 +372,8 @@ Phases 1 through 6 put the project at **Beta 1.0**. The phases below are what re
   - [x] Reflow terminal output on resize and make offline health checks FiFi-aware
   - [x] Make root and desktop power commands work with the custom init
   - [x] Restore native Wayland LibreOffice window buttons and test resize, minimize/restore, and unsaved-document close on the laptop
+  - [x] Give taskbar icons a right-click menu with explicit Close and persistent Pin/Unpin
+  - [x] Group open and minimized native and Wayland windows under their existing taskbar pin
   - [ ] Complete the remaining settings and real-hardware behavior audit
 - [x] Smooth pointer and touchpad input on the real laptop
   - [x] Preserve unchanged evdev axes and multitouch slots across poll batches

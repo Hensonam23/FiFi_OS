@@ -53,17 +53,136 @@ uint64_t g_dock_tray_left = 0;    /* nonzero => draw the tray inline at this x (
  * carries no tray → zero width, keeping the dock centered on apps only. */
 static uint64_t tray_width(void) { return g_theme.statusbar ? 0u : (g_tray_total_w ? g_tray_total_w : 200u); }
 
-/* Width of the app-dock run: favorites + open-window pills (no logo/tray). */
-int taskbar_running_count(void) {
-    int npill = 0;
+/* Use one mapping for layout, drawing and input. Slots in the compacted
+ * strip are not IPC or Wayland indices. Keep pinned windows in their group,
+ * including minimized instances, before limiting the unpinned strip. */
+static const char *favbar_icon_path(int i);
+static const char *favbar_label(int i);
+typedef struct {
+    int slot;
+    bool wayland, focused;
+    uint64_t token;
+} dock_window_t;
+typedef struct {
+    int count;
+    bool want_next;
+    dock_window_t current, next;
+} dock_group_t;
+typedef struct {
+    int count;
+    dock_window_t tasks[12];
+    dock_group_t pins[FAVBAR_BUILTINS + FAV_MAX];
+} dock_layout_t;
+static dock_layout_t dock;
+
+static bool dock_info(dock_window_t w, char *title, int size, char *id, int id_size, bool *focused) {
+    __attribute__((weak)) bool ipc_window_info(int, char *, int, bool *);
+    __attribute__((weak)) bool ipc_window_app_id(int, char *, int);
+    if (id && id_size > 0) id[0] = 0;
+#ifdef __linux__
+    if (w.wayland) {
+        __attribute__((weak)) bool wayland_toplevel_info(int, char *, int, bool *);
+        __attribute__((weak)) bool wayland_toplevel_app_id(int, char *, int);
+        if (id && wayland_toplevel_app_id) wayland_toplevel_app_id(w.slot, id, id_size);
+        return wayland_toplevel_info && wayland_toplevel_info(w.slot, title, size, focused);
+    }
+#endif
+    if (id && ipc_window_app_id) ipc_window_app_id(w.slot, id, id_size);
+    return ipc_window_info && ipc_window_info(w.slot, title, size, focused);
+}
+
+static int dock_pin(const char *path) {
+    if (!path || !path[0]) return -1;
+    for (int i = 0; i < favbar_count(); i++) {
+        const char *p = favbar_icon_path(i);
+        if (p && !strcmp(path, p)) return i;
+    }
+    return -1;
+}
+
+/* Rebuild once per GUI tick and after a pin or focus change. The cached
+ * background needs repainting for membership/focus, not every app frame. */
+bool taskbar_refresh(void) {
+    dock_layout_t layout = {0};
     __attribute__((weak)) int ipc_window_count(void);
-    if (ipc_window_count) { int n = ipc_window_count(); npill += n < 8 ? n : 8; }
+    __attribute__((weak)) uint64_t ipc_window_token(int);
+    int counts[2] = {ipc_window_count ? ipc_window_count() : 0, 0};
 #ifdef __linux__
     __attribute__((weak)) int wayland_toplevel_count(void);
-    if (wayland_toplevel_count) npill += wayland_toplevel_count();
+    __attribute__((weak)) uint64_t wayland_toplevel_token(int);
+    if (wayland_toplevel_count) counts[1] = wayland_toplevel_count();
 #endif
-    return npill < 12 ? npill : 12;
+    for (int layer = 0; layer < 2; layer++) {
+        for (int i = 0; i < counts[layer]; i++) {
+            dock_window_t w = {.slot = i, .wayland = layer != 0};
+            char title[192] = "", id[128] = "", path[192] = "";
+            if (!dock_info(w, title, sizeof title, id, sizeof id, &w.focused)) continue;
+            if (!layer && ipc_window_token) w.token = ipc_window_token(i);
+#ifdef __linux__
+            if (layer && wayland_toplevel_token) w.token = wayland_toplevel_token(i);
+            fifi_app_launch_path(id, title, path, sizeof path);
+#endif
+            int pin = dock_pin(path);
+            if (pin < 0) {
+                if (layout.count < 12) layout.tasks[layout.count++] = w;
+                continue;
+            }
+            dock_group_t *group = &layout.pins[pin];
+            if (!group->count) group->current = group->next = w;
+            if (group->want_next) { group->next = w; group->want_next = false; }
+            if (w.focused) { group->current = w; group->want_next = true; }
+            group->count++;
+        }
+    }
+    bool changed = layout.count != dock.count;
+    for (int i = 0; i < layout.count && !changed; i++) {
+        dock_window_t a = layout.tasks[i], b = dock.tasks[i];
+        changed = a.token != b.token || a.wayland != b.wayland || a.focused != b.focused;
+    }
+    for (int i = 0; i < favbar_count() && !changed; i++) {
+        dock_group_t *a = &layout.pins[i], *b = &dock.pins[i];
+        changed = a->count != b->count || a->current.focused != b->current.focused ||
+                  a->current.token != b->current.token || a->current.wayland != b->current.wayland;
+    }
+    dock = layout;
+    return changed;
 }
+int taskbar_running_count(void) { return dock.count; }
+
+static void dock_activate(dock_window_t w) {
+    __attribute__((weak)) void ipc_window_focus_slot(int);
+#ifdef __linux__
+    __attribute__((weak)) void wayland_toplevel_activate(int);
+    __attribute__((weak)) void wayland_clear_kbd_focus(void);
+    __attribute__((weak)) void ipc_clear_focus(void);
+    if (w.wayland) {
+        if (ipc_clear_focus) ipc_clear_focus();
+        if (wayland_toplevel_activate) wayland_toplevel_activate(w.slot);
+    } else {
+        if (wayland_clear_kbd_focus) wayland_clear_kbd_focus();
+        if (ipc_window_focus_slot) ipc_window_focus_slot(w.slot);
+    }
+#else
+    if (ipc_window_focus_slot) ipc_window_focus_slot(w.slot);
+#endif
+    taskbar_refresh();
+}
+
+void taskbar_activate(int slot) {
+    if (slot >= 0 && slot < dock.count) dock_activate(dock.tasks[slot]);
+}
+void favbar_activate(int pin) {
+    const char *path = favbar_icon_path(pin);
+    if (!path) return;
+    dock_group_t *group = &dock.pins[pin];
+    if (group->count) {
+        dock_activate(group->current.focused ? group->next : group->current);
+        return;
+    }
+    __attribute__((weak)) void gui_spawn_app(const char *);
+    if (gui_spawn_app) gui_spawn_app(path);
+}
+
 uint64_t favbar_run_w(void) {
     return favbar_w() + (uint64_t)taskbar_running_count() * (taskbtn_w() + TASKBTN_GAP);
 }
@@ -154,24 +273,8 @@ int taskbar_task_hit(int32_t x, int32_t y) {
 }
 
 static bool taskbar_window_info(int slot, char *title, int size, char *id, int id_size, bool *focused) {
-    __attribute__((weak)) int ipc_window_count(void);
-    __attribute__((weak)) bool ipc_window_info(int, char *, int, bool *);
-    __attribute__((weak)) bool ipc_window_app_id(int,char *,int);
-    int nipc = ipc_window_count ? ipc_window_count() : 0; if (nipc > 8) nipc = 8;
-    if (id && id_size > 0) id[0] = 0;
-    if (slot < nipc) {
-        if(ipc_window_app_id && id)ipc_window_app_id(slot,id,id_size);
-        return ipc_window_info && ipc_window_info(slot,title,size,focused);
-    }
-#ifdef __linux__
-    __attribute__((weak)) bool wayland_toplevel_info(int,char *,int,bool *);
-    __attribute__((weak)) bool wayland_toplevel_app_id(int,char *,int);
-    int idx = slot-nipc;
-    if (wayland_toplevel_app_id && id) wayland_toplevel_app_id(idx,id,id_size);
-    return wayland_toplevel_info && wayland_toplevel_info(idx,title,size,focused);
-#else
-    return false;
-#endif
+    return slot >= 0 && slot < dock.count &&
+           dock_info(dock.tasks[slot], title, size, id, id_size, focused);
 }
 
 /* Window titles (e.g. "Google — LibreWolf") contain UTF-8 punctuation the PSF
@@ -276,10 +379,23 @@ static void taskbar_running_draw(void) {
     }
 }
 void taskbar_window_tooltip(void) {
-    if (g_taskbtn_hover < 0 || g_launcher_open) return;
+    if (g_launcher_open) return;
     char title[128]="App"; bool focused=false;
     uint64_t x,y,w,h;
-    if (!taskbar_task_rect(g_taskbtn_hover,&x,&y,&w,&h) ||
+    if (g_fav_hover >= 0 && g_fav_hover < favbar_count()) {
+        int i = g_fav_hover;
+        w = h = TASKBAR_H;
+        x = panel_is_vertical() ? panel_x() : favbar_start_x() + (uint64_t)i*(w+TASKBTN_GAP);
+        y = panel_is_vertical() ? vpanel_fav_y0() + (uint64_t)i*(h+TASKBTN_GAP) : panel_y();
+        if (dock.pins[i].count) {
+            if (!dock_info(dock.pins[i].current, title, sizeof title, NULL, 0, &focused)) return;
+        } else {
+            const char *label = favbar_label(i);
+            int j = 0;
+            for (; j < (int)sizeof title - 1 && label[j]; j++) title[j] = label[j];
+            title[j] = 0;
+        }
+    } else if (!taskbar_task_rect(g_taskbtn_hover,&x,&y,&w,&h) ||
         !taskbar_window_info(g_taskbtn_hover,title,sizeof title,NULL,0,&focused)) return;
     char label[128]; taskbar_ascii_label(title,label,sizeof label);
     uint64_t tw=gui_text_width(label)+16u, th=console_font_height()+12u;
@@ -613,64 +729,209 @@ static const char *favbar_label(int i) {
     return (j >= 0 && j < g_fav_count) ? g_favs[j].label : "";
 }
 
-/* Case-insensitive "does one string contain the other" (min 3 chars). */
-static bool ci_related(const char *a, const char *b) {
-    if (!a || !b || !a[0] || !b[0]) return false;
-    char la[24], lb[24];
-    int i = 0; for (; a[i] && i < 23; i++) la[i] = (a[i] >= 'A' && a[i] <= 'Z') ? (char)(a[i] + 32) : a[i]; la[i] = 0;
-    int k = 0; for (; b[k] && k < 23; k++) lb[k] = (b[k] >= 'A' && b[k] <= 'Z') ? (char)(b[k] + 32) : b[k]; lb[k] = 0;
-    if (i < 3 || k < 3) return false;
-    const char *hay = (i >= k) ? la : lb, *ndl = (i >= k) ? lb : la;
-    for (const char *h = hay; *h; h++) {
-        const char *x = h, *y = ndl;
-        while (*x && *y && *x == *y) { x++; y++; }
-        if (!*y) return true;
-    }
-    return false;
-}
-
-/* Is the app behind favbar entry `i` currently open? Every favbar entry now
- * launches a standalone IPC app (built-ins included), so match by title against
- * open IPC/browser windows. */
-static bool favbar_running(int i) {
-    const char *lbl = favbar_label(i);
-    __attribute__((weak)) int  ipc_window_count(void);
-    __attribute__((weak)) bool ipc_window_info(int slot, char *title, int max, bool *focused);
-    if (ipc_window_count && ipc_window_info) {
-        int n = ipc_window_count();
-        for (int wi = 0; wi < n && wi < 8; wi++) {
-            char t[24] = ""; bool f = false;
-            ipc_window_info(wi, t, (int)sizeof(t), &f);
-            if (ci_related(t, lbl)) return true;
-        }
-    }
+/* A taskbar menu stores a window instance, never a mutable list position. */
+bool g_dockctx_open;
 #ifdef __linux__
-    {
-        __attribute__((weak)) bool wayland_browser_present(void);
-        __attribute__((weak)) const char *wayland_browser_title(void);
-        if (wayland_browser_present && wayland_browser_present()) {
-            const char *bt = (wayland_browser_title) ? wayland_browser_title() : "Browser";
-            if (ci_related(bt, lbl) || ci_related("browser", lbl)) return true;
-        }
+static struct {
+    int32_t x, y, pointer_x, pointer_y;
+    int hover;
+    bool wayland, window;
+    uint64_t token;
+    char path[192], label[64];
+} g_dockctx;
+
+static uint64_t dockctx_w(void) {
+    static const char *labels[] = { "Restore window", "Unpin from taskbar", "Pinned system app",
+                                   "No launcher available", "Taskbar pins full", "Close window" };
+    uint64_t width = 180;
+    for (unsigned i = 0; i < sizeof labels / sizeof labels[0]; i++) {
+        uint64_t text = gui_text_width(labels[i]) + 24u;
+        if (text > width) width = text;
     }
+    return width;
+}
+/* Preserve an explicit way to start another instance from a grouped pin. */
+static int dockctx_rows(void) { return g_dockctx.window && g_dockctx.path[0] ? 4 : 3; }
+static uint64_t dockctx_row_h(void) { return console_font_height() + 14u; }
+static int dockctx_pinned(void) { return dock_pin(g_dockctx.path); }
+static int dockctx_window(void) {
+    if (!g_dockctx.window || !g_dockctx.token) return -1;
+    __attribute__((weak)) int ipc_window_count(void);
+    __attribute__((weak)) uint64_t ipc_window_token(int);
+    if (!g_dockctx.wayland && ipc_window_count && ipc_window_token)
+        for (int i = 0; i < ipc_window_count(); i++)
+            if (ipc_window_token(i) == g_dockctx.token) return i;
+#ifdef __linux__
+    __attribute__((weak)) int wayland_toplevel_count(void);
+    __attribute__((weak)) uint64_t wayland_toplevel_token(int);
+    if (g_dockctx.wayland && wayland_toplevel_count && wayland_toplevel_token)
+        for (int i = 0; i < wayland_toplevel_count(); i++)
+            if (wayland_toplevel_token(i) == g_dockctx.token) return i;
 #endif
-    return false;
+    return -1;
 }
-/* True if the favbar entry's app is the focused IPC window (matched by title). */
-static bool favbar_focused(int i) {
-    const char *lbl = favbar_label(i);
-    __attribute__((weak)) int  ipc_window_count(void);
-    __attribute__((weak)) bool ipc_window_info(int slot, char *title, int max, bool *focused);
-    if (ipc_window_count && ipc_window_info) {
-        int n = ipc_window_count();
-        for (int wi = 0; wi < n && wi < 8; wi++) {
-            char t[24] = ""; bool f = false;
-            ipc_window_info(wi, t, (int)sizeof(t), &f);
-            if (f && ci_related(t, lbl)) return true;
+static bool dockctx_focused(int slot) {
+    bool focused = false;
+    __attribute__((weak)) bool ipc_window_info(int,char *,int,bool *);
+    if (!g_dockctx.wayland && ipc_window_info)
+        ipc_window_info(slot, NULL, 0, &focused);
+#ifdef __linux__
+    __attribute__((weak)) bool wayland_toplevel_info(int,char *,int,bool *);
+    if (g_dockctx.wayland && wayland_toplevel_info)
+        wayland_toplevel_info(slot, NULL, 0, &focused);
+#endif
+    return focused;
+}
+static bool dockctx_enabled(int row) {
+    if (row == 3) return dockctx_rows() == 4;
+    if (row == 0) return g_dockctx.window ? dockctx_window() >= 0 : g_dockctx.path[0] != 0;
+    if (row == 1) {
+        int pinned = dockctx_pinned();
+        return g_dockctx.path[0] && (pinned >= FAVBAR_BUILTINS ||
+                                   (pinned < 0 && g_fav_count < FAV_MAX));
+    }
+    return row == 2 && dockctx_window() >= 0;
+}
+static void dockctx_action(int row) {
+    if (!dockctx_enabled(row)) return;
+    if (row == 1) {
+        int pin = dockctx_pinned();
+        if (pin >= FAVBAR_BUILTINS) gui_fav_remove_at(pin - FAVBAR_BUILTINS);
+        else if (!gui_fav_add(g_dockctx.path, g_dockctx.label)) return;
+        gui_fav_save();
+    } else if (!g_dockctx.window || row == 3) {
+        __attribute__((weak)) void gui_spawn_app(const char *);
+        if (gui_spawn_app) gui_spawn_app(g_dockctx.path);
+    } else {
+        int slot = dockctx_window();
+        if (slot < 0) return;
+        if (row == 0) {
+            dock_activate((dock_window_t){.slot = slot, .wayland = g_dockctx.wayland});
+            return;
+        }
+        __attribute__((weak)) void ipc_window_close_token(uint64_t);
+        __attribute__((weak)) void wayland_toplevel_close_token(uint64_t);
+        if (!g_dockctx.wayland && ipc_window_close_token) ipc_window_close_token(g_dockctx.token);
+        if (g_dockctx.wayland && wayland_toplevel_close_token) wayland_toplevel_close_token(g_dockctx.token);
+        taskbar_refresh();
+    }
+}
+bool dockctx_open_at(int32_t x, int32_t y) {
+    int task = taskbar_task_hit(x, y), fav = favbar_hit(x, y);
+    if (task < 0 && fav < 0) return false;
+    memset(&g_dockctx, 0, sizeof g_dockctx);
+    g_dockctx.hover = -1;
+    g_dockctx.pointer_x = x; g_dockctx.pointer_y = y;
+    if (task >= 0 || dock.pins[fav].count) {
+        dock_window_t target = task >= 0 ? dock.tasks[task] : dock.pins[fav].current;
+        g_dockctx.window = true;
+        g_dockctx.wayland = target.wayland;
+        g_dockctx.token = target.token;
+    }
+    uint64_t bx, by, bw, bh;
+    if (task >= 0) {
+        char title[192], id[128]; bool focused;
+        if (!taskbar_window_info(task, title, sizeof title, id, sizeof id, &focused)) return false;
+        fifi_app_launch_path(id, title, g_dockctx.path, sizeof g_dockctx.path);
+        taskbar_ascii_label(title, g_dockctx.label, sizeof g_dockctx.label);
+        if (!taskbar_task_rect(task, &bx, &by, &bw, &bh)) return false;
+    } else {
+        const char *path = favbar_icon_path(fav);
+        if (!path) return false;
+        snprintf(g_dockctx.path, sizeof g_dockctx.path, "%s", path);
+        snprintf(g_dockctx.label, sizeof g_dockctx.label, "%s", favbar_label(fav));
+        bx = (uint64_t)x; by = panel_y(); bw = bh = TASKBAR_H;
+        if (panel_is_vertical()) { bx = panel_x(); by = (uint64_t)y; }
+    }
+    /* Managed launcher names are stable even when the document title changes. */
+    if (g_dockctx.path[0] && strrchr(g_dockctx.path, '/')) {
+        const char *base = strrchr(g_dockctx.path, '/') + 1;
+        size_t len = strlen(base);
+        if (len > 3 && !strcmp(base + len - 3, ".sh")) {
+            snprintf(g_dockctx.label, sizeof g_dockctx.label, "%.*s", (int)(len - 3), base);
         }
     }
-    return false;
+    int32_t w = (int32_t)dockctx_w(), h = (int32_t)((uint64_t)dockctx_rows() * dockctx_row_h() + 8u);
+    int32_t sw = (int32_t)console_fb_width(), sh = (int32_t)console_fb_height();
+    g_dockctx.x = (int32_t)bx; g_dockctx.y = (int32_t)by - h - 6;
+    if (g_theme.panel_edge == PANEL_TOP) g_dockctx.y = (int32_t)(by + bh) + 6;
+    if (panel_is_vertical()) {
+        g_dockctx.y = y - h / 2;
+        g_dockctx.x = g_theme.panel_edge == PANEL_LEFT ? (int32_t)(bx + bw) + 6 : (int32_t)bx - w - 6;
+    }
+    if (g_dockctx.x > sw - w - 2) g_dockctx.x = sw - w - 2;
+    if (g_dockctx.y > sh - h - 2) g_dockctx.y = sh - h - 2;
+    if (g_dockctx.x < 0) g_dockctx.x = 0;
+    if (g_dockctx.y < 0) g_dockctx.y = 0;
+    g_dockctx_open = true;
+    full_redraw();
+    return true;
 }
+bool dockctx_input(int32_t x, int32_t y, bool left, bool right) {
+    if (!g_dockctx_open) return false;
+    int row = -1, rel = y - g_dockctx.y - 4;
+    if (x >= g_dockctx.x && x < g_dockctx.x + (int32_t)dockctx_w() &&
+        rel >= 0 && rel < (int32_t)((uint64_t)dockctx_rows() * dockctx_row_h())) row = rel / (int32_t)dockctx_row_h();
+    if (!left && !right && x == g_dockctx.pointer_x && y == g_dockctx.pointer_y) return false;
+    g_dockctx.pointer_x = x; g_dockctx.pointer_y = y;
+    if (row != g_dockctx.hover) { g_dockctx.hover = row; full_redraw(); }
+    if (!left && !right) return false;
+    g_dockctx_open = false;
+    /* A second right-click dismisses the menu; it never activates a command. */
+    if (left && row >= 0) dockctx_action(row);
+    full_redraw();
+    return true;
+}
+void dockctx_key(uint8_t key) {
+    if (key == 27) g_dockctx_open = false;
+    else if (key == KEY_UP || key == KEY_DOWN) {
+        int row = g_dockctx.hover;
+        if (row < 0 && key == KEY_UP) row = 0;
+        int count = dockctx_rows();
+        for (int i = 0; i < count; i++) {
+            row = (row + (key == KEY_UP ? -1 : 1) + count) % count;
+            if (dockctx_enabled(row)) { g_dockctx.hover = row; break; }
+        }
+    } else if (key == '\r' || key == '\n') {
+        g_dockctx_open = false; dockctx_action(g_dockctx.hover);
+    }
+    full_redraw();
+}
+void dockctx_draw(void) {
+    if (!g_dockctx_open) return;
+    uint64_t x = (uint64_t)g_dockctx.x, y = (uint64_t)g_dockctx.y;
+    uint64_t w = dockctx_w(), ih = dockctx_row_h(), h = (uint64_t)dockctx_rows() * ih + 8u;
+    int slot = dockctx_window(), pin = dockctx_pinned();
+    const char *labels[4] = {
+        g_dockctx.window ? (slot >= 0 && dockctx_focused(slot) ? "Minimize" : "Restore window") : "Open",
+        pin >= FAVBAR_BUILTINS ? "Unpin from taskbar" : pin >= 0 ? "Pinned system app" :
+            !g_dockctx.path[0] ? "No launcher available" : g_fav_count >= FAV_MAX ? "Taskbar pins full" : "Pin to taskbar",
+        "Close window", "Open another"
+    };
+    console_fill_vgrad(x, y, w, h, 0x001a2338u, 0x000e1220u);
+    console_fill_rect(x, y, w, 1u, g_theme.accent);
+    console_fill_rect(x, y + h - 1u, w, 1u, 0x00223048u);
+    console_fill_rect(x, y, 1u, h, 0x00223048u);
+    console_fill_rect(x + w - 1u, y, 1u, h, 0x00223048u);
+    for (int i = 0; i < dockctx_rows(); i++) {
+        uint64_t iy = y + 4u + (uint64_t)i * ih;
+        bool enabled = dockctx_enabled(i);
+        if (enabled && i == g_dockctx.hover) console_fill_rect(x + 4u, iy, w - 8u, ih, g_theme.accent);
+        gui_draw_str_fg(x + 12u, iy + (ih - console_font_height()) / 2u,
+                        labels[i], enabled ? 0x00dce8f8u : 0x00708090u);
+    }
+}
+#else
+bool dockctx_open_at(int32_t x, int32_t y) { (void)x; (void)y; return false; }
+bool dockctx_input(int32_t x, int32_t y, bool left, bool right) {
+    (void)x; (void)y; (void)left; (void)right; return false;
+}
+void dockctx_key(uint8_t key) { (void)key; }
+void dockctx_draw(void) {}
+#endif
+
+static bool favbar_running(int i) { return dock.pins[i].count > 0; }
+static bool favbar_focused(int i) { return dock.pins[i].current.focused; }
 
 /* Favorite app icons, decoded once and cached by resolved path. Falls back to a
  * lettered tile. Linux-only (weak PNG loader). */

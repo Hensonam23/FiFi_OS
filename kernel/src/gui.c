@@ -10,6 +10,7 @@
 void gui_show_desktop(void);
 void gui_snap_focused(int zone);
 void gui_term_scroll_page(int dir);
+static bool g_gui_capture_state;
 
 /* ── Constants used in gui_on_tick that are local to their modules ───── */
 /* Must match the definitions in gui_text.c and gui_taskbar.c */
@@ -420,6 +421,7 @@ void     gui_wl_raise(void)     { g_wl_raise_z = gui_next_z(); }
 uint32_t gui_wl_z(void)         { return g_wl_raise_z; }
 
 uint32_t gui_topmost_z_at(int32_t mx, int32_t my) {
+    if (g_dockctx_open) return UINT32_MAX; /* popup owns outside clicks too */
     uint32_t best = 0;
     for (int i = 0; i < MAX_WINS; i++) {
         window_t *w = &g_wins[i];
@@ -639,18 +641,44 @@ void gui_desktop_load(void) {
     }
     fclose(f);
 }
+#ifndef FIFI_FAV_PATH
 #define FIFI_FAV_PATH "/fifi-data/fifi-favorites.conf"
+#endif
 void gui_fav_save(void) {
-    FILE *f = fopen(FIFI_FAV_PATH, "w");
-    if (!f) return;
+    static unsigned serial;
+    char temp[256];
+    snprintf(temp, sizeof temp, "%s.%ld.%u.tmp", FIFI_FAV_PATH, (long)getpid(), ++serial);
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { gui_toast("Could not save taskbar pins", 0x00e08060u); return; }
+    if (geteuid() == 0 && fchown(fd, 1000, 1000) != 0) {
+        close(fd); unlink(temp); return;
+    }
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(temp); return; }
+    bool ok = true;
     for (int i = 0; i < g_fav_count; i++)
-        if (g_favs[i].active)
-            fprintf(f, "fav=%s\t%s\n", g_favs[i].path, g_favs[i].label);
-    fclose(f);
+        if (g_favs[i].active && fprintf(f, "fav=%s\t%s\n", g_favs[i].path, g_favs[i].label) < 0) ok = false;
+    if (fflush(f) || fsync(fd)) ok = false;
+    if (fclose(f)) ok = false;
+    if (!ok || rename(temp, FIFI_FAV_PATH)) {
+        unlink(temp); gui_toast("Could not save taskbar pins", 0x00e08060u);
+    } else {
+        char parent[sizeof temp]; snprintf(parent, sizeof parent, "%s", FIFI_FAV_PATH);
+        char *slash = strrchr(parent, '/');
+        if (slash) {
+            if (slash == parent) slash[1] = 0; else *slash = 0;
+            int dir = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (dir >= 0) { (void)fsync(dir); close(dir); }
+        }
+    }
 }
 void gui_fav_load(void) {
-    FILE *f = fopen(FIFI_FAV_PATH, "r");
-    if (!f) return;
+    int fd = open(FIFI_FAV_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+    FILE *f = fdopen(fd, "r");
+    if (!f) { close(fd); return; }
     char line[320];
     while (fgets(line, sizeof line, f)) {
         if (strncmp(line, "fav=", 4) != 0) continue;
@@ -680,10 +708,18 @@ int   g_fav_hover = -1;
 /* drag-to-reorder state */
 static int     g_fav_drag_idx    = -1;    /* favorite pressed/dragged (-1 none) */
 static bool    g_fav_drag_active = false; /* moved past threshold = real drag */
-static int32_t g_fav_press_x     = 0;
+static int32_t g_fav_press_axis = 0;
 
 bool gui_fav_add(const char *path, const char *label) {
-    if (!path || !path[0]) return false;
+    if (!path || path[0] != '/' || gui_strlen(path) >= sizeof g_favs[0].path) return false;
+    for (const char *p = path; *p; p++)
+        if (*p == '\t' || *p == '\r' || *p == '\n') return false;
+    for (const char *p = label; p && *p; p++)
+        if (*p == '\t' || *p == '\r' || *p == '\n') return false;
+    for (int i = 0; i < FAVBAR_BUILTINS; i++) {
+        const char *builtin = favbar_builtin_exec(i);
+        if (builtin && !strcmp(path, builtin)) return false;
+    }
     for (int i = 0; i < g_fav_count; i++)
         if (g_favs[i].active && strcmp(g_favs[i].path, path) == 0) return false; /* dup */
     if (g_fav_count >= FAV_MAX) return false;
@@ -691,6 +727,7 @@ bool gui_fav_add(const char *path, const char *label) {
     int i = 0; for (; path[i] && i < 191; i++) e->path[i] = path[i]; e->path[i] = '\0';
     int j = 0; if (label) { for (; label[j] && j < 39; j++) e->label[j] = label[j]; } e->label[j] = '\0';
     e->active = true;
+    taskbar_refresh();
     return true;
 }
 void gui_fav_remove_at(int idx) {
@@ -698,7 +735,8 @@ void gui_fav_remove_at(int idx) {
     for (int i = idx; i < g_fav_count - 1; i++) g_favs[i] = g_favs[i + 1];
     g_fav_count--;
     g_favs[g_fav_count].active = false;
-    if (g_fav_hover >= g_fav_count) g_fav_hover = -1;
+    g_fav_hover = -1;
+    taskbar_refresh();
 }
 
 void gui_init(void) {
@@ -859,6 +897,7 @@ static void gui_toggle_audio_mute(void) {
 
 void gui_on_tick(void) {
     g_gui_tick++;
+    if (taskbar_refresh()) full_redraw();
 
 #ifdef __linux__
     /* Live-apply Personalize changes + re-read the hardware volume the Settings
@@ -957,6 +996,7 @@ void gui_on_tick(void) {
         g_vol_popup_open = false;
         g_cal_popup_open = false;
         g_launcher_open = false;
+        g_dockctx_open = false;
         g_tray_hover = -1;
         full_redraw();
     }
@@ -973,6 +1013,20 @@ void gui_on_tick(void) {
     if (rbtn_pressed) { mx = rcx; my = rcy; }
 
     if (btn_pressed) { mx = g_tick_click_x; my = g_tick_click_y; }
+
+    if (dockctx_input(mx, my, btn_pressed, rbtn_pressed)) {
+        int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
+        return;
+    }
+    if (rbtn_pressed && dockctx_open_at(mx, my)) {
+        g_launcher_open = g_ctx_open = g_fb_ctx_open = g_txt_ctx_open = false;
+        g_icon_ctx_open = g_icon_props_open = g_vol_popup_open = g_cal_popup_open = false;
+        g_launchctx_row = -1;
+        keyboard_set_gui_capture(true);
+        g_gui_capture_state = true;
+        int32_t cx, cy; gui_consume_tick_click(&cx, &cy);
+        return;
+    }
 
     /* ── Desktop icon drag in progress (precedes all other handlers) ────── */
     if (g_icon_drag >= 0 && g_desk_icons[g_icon_drag].active) {
@@ -1111,12 +1165,13 @@ void gui_on_tick(void) {
      * the built-in launchers toggle their window immediately on press. */
     if (g_fav_drag_idx >= FAVBAR_BUILTINS) {
         if (lbtn) {
-            if (!g_fav_drag_active && (mx > g_fav_press_x + 8 || mx < g_fav_press_x - 8))
+            int32_t axis = panel_is_vertical() ? my : mx;
+            if (!g_fav_drag_active && (axis > g_fav_press_axis + 8 || axis < g_fav_press_axis - 8))
                 g_fav_drag_active = true;
             if (g_fav_drag_active && g_fav_count > 1) {
-                uint64_t sx  = favbar_start_x();
-                uint64_t fbw = fav_btn_w() + TASKBTN_GAP;
-                int tgt = ((uint64_t)mx >= sx) ? (int)(((uint64_t)mx - sx) / fbw) : 0;
+                int32_t start = (int32_t)(panel_is_vertical() ? vpanel_fav_y0() : favbar_start_x());
+                int32_t stride = (int32_t)(fav_btn_w() + TASKBTN_GAP);
+                int tgt = axis > start ? (axis - start) / stride : 0;
                 if (tgt < FAVBAR_BUILTINS) tgt = FAVBAR_BUILTINS;   /* can't move before built-ins */
                 if (tgt >= favbar_count()) tgt = favbar_count() - 1;
                 if (tgt != g_fav_drag_idx) {
@@ -1128,6 +1183,7 @@ void gui_on_tick(void) {
                     g_favs[b] = tmp;
                     g_fav_drag_idx = tgt;
                     g_fav_hover = tgt;
+                    taskbar_refresh();
                     taskbar_draw();
                 }
             }
@@ -1141,11 +1197,7 @@ void gui_on_tick(void) {
                 gui_fav_save();
                 gui_toast("Favorites reordered", 0x0060a0e0u);
             } else {
-                int j = idx - FAVBAR_BUILTINS;
-                if (j >= 0 && j < g_fav_count) {
-                    __attribute__((weak)) void gui_spawn_app(const char *path);
-                    if (gui_spawn_app) gui_spawn_app(g_favs[j].path);
-                }
+                favbar_activate(idx);
             }
             full_redraw();
             return;
@@ -1372,7 +1424,7 @@ void gui_on_tick(void) {
         int new_fhov = favbar_hit(mx, my);
         if (new_fhov != g_fav_hover) {
             g_fav_hover = new_fhov;
-            favbar_draw();
+            full_redraw();
         }
     }
 
@@ -1468,11 +1520,10 @@ void gui_on_tick(void) {
          * reaching the shell's stdin when the terminal window is closed. */
         bool term_vis = g_wins[0].active && g_wins[0].state != WIN_HIDDEN
                         && g_wins[0].anim_phase != ANIM_CLOSE;
-        static bool s_gui_cap = false;
-        bool want_cap = (focused != NULL && top_vis != 0) || !term_vis;
-        if (want_cap != s_gui_cap) {
+        bool want_cap = g_dockctx_open || (focused != NULL && top_vis != 0) || !term_vis;
+        if (want_cap != g_gui_capture_state) {
             keyboard_set_gui_capture(want_cap);
-            s_gui_cap = want_cap;
+            g_gui_capture_state = want_cap;
         }
 
         /* Drain GUI key buffer — KEY_ALTTAB arrives here regardless of capture mode */
@@ -1481,6 +1532,10 @@ void gui_on_tick(void) {
             bool changed = false;
             bool closed  = false;
             while ((ch = keyboard_gui_try_getchar()) != -1) {
+                if (g_dockctx_open && (uint8_t)ch != KEY_AUDIO_MUTE &&
+                    (uint8_t)ch != KEY_F11 && (uint8_t)ch != KEY_F12) {
+                    dockctx_key((uint8_t)ch); continue;
+                }
                 /* ── F1-F4: launch Terminal / Files / Settings / Viewer ──
                  * These spawn the standalone apps (same as the launcher, taskbar
                  * and desktop shortcuts) so there is NO path left to the legacy
@@ -3330,57 +3385,22 @@ void gui_on_tick(void) {
             if (fav_i >= 0) {
                 int bslot = favbar_builtin_slot(fav_i);
                 if (bslot >= 0) {
-                    /* Built-in favbar entries now launch the STANDALONE app
-                     * (/bin/fifi-terminal, /bin/fifi-settings, ...) — the current
-                     * versions — instead of the compositor's legacy built-in
-                     * window. */
-                    extern void gui_spawn_app(const char *path);
-                    extern const char *favbar_builtin_exec(int idx);
-                    const char *p = favbar_builtin_exec(fav_i);
-                    if (gui_spawn_app && p) gui_spawn_app(p);
+                    favbar_activate(fav_i);
                     full_redraw();
                 } else {
                     g_fav_drag_idx    = fav_i;
-                    g_fav_press_x     = mx;
+                    g_fav_press_axis  = panel_is_vertical() ? my : mx;
                     g_fav_drag_active = false;
                 }
                 gui_consume_tick_click(&cx, &cy);
                 return;
             }
 
-            /* ── IPC window taskbar buttons (after the favorites strip) ── */
-            __attribute__((weak)) int  ipc_window_count(void);
-            __attribute__((weak)) void ipc_window_focus_slot(int slot);
-            if (ipc_window_count && ipc_window_focus_slot) {
-                int nipc = ipc_window_count();
-                for (int wi = 0; wi < nipc && wi < 8; wi++) {
-                    if (taskbar_task_hit(mx,my) == wi) {
-                        ipc_window_focus_slot(wi);
-                        full_redraw();
-                        break;
-                    }
-                }
+            int task = taskbar_task_hit(mx, my);
+            if (task >= 0) {
+                taskbar_activate(task);
+                full_redraw();
             }
-
-            /* ── Wayland window task buttons (one per toplevel, after IPC) ── */
-#ifdef __linux__
-            {
-                extern int  wayland_toplevel_count(void);
-                extern void wayland_toplevel_activate(int);
-                int nwl = wayland_toplevel_count();
-                if (nwl > 0) {
-                    int nipc2 = (ipc_window_count) ? ipc_window_count() : 0;
-                    int base = (nipc2 < 8 ? nipc2 : 8);
-                    for (int wi = 0; wi < nwl && base + wi < 12; wi++) {
-                        if (taskbar_task_hit(mx,my) == base+wi) {
-                            wayland_toplevel_activate(wi);   /* raise + focus that window */
-                            full_redraw();
-                            break;
-                        }
-                    }
-                }
-            }
-#endif
         }
 
         gui_consume_tick_click(&cx, &cy);
@@ -3455,25 +3475,6 @@ void gui_on_tick(void) {
         g_txt_ctx_open = false;
         full_redraw();
     }
-
-    /* ── Right-click the Wayland app taskbar button → force-close it ──
-     * A reliable close that works regardless of window focus/z-order state
-     * (the in-window titlebar close can get flaky with multi-surface apps). */
-#ifdef __linux__
-    if (rbtn_pressed && in_panel) {
-        extern bool wayland_browser_present(void);
-        extern bool wayland_close_active(void);
-        __attribute__((weak)) int ipc_window_count(void);
-        if (wayland_browser_present()) {
-            int nipc3 = (ipc_window_count) ? ipc_window_count() : 0;
-            int bslot2 = (nipc3 < 8 ? nipc3 : 8);
-            if (taskbar_task_hit(mx,my) == bslot2) {
-                wayland_close_active();
-                gui_toast("Closing app...", 0x00e08060u);
-            }
-        }
-    }
-#endif
 
     /* ── Right-click on Text editor window (edit mode): context menu ── */
     if (rbtn_pressed && !in_panel) {
@@ -3590,24 +3591,6 @@ void gui_on_tick(void) {
         full_redraw();
         int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
         return;
-    }
-
-    /* ── Right-click a taskbar favorite: unpin it (built-ins can't be removed) ── */
-    if (rbtn_pressed && in_panel) {
-        int fi = favbar_hit(mx, my);
-        if (fi >= FAVBAR_BUILTINS) {
-            gui_fav_remove_at(fi - FAVBAR_BUILTINS);
-            gui_fav_save();
-            gui_toast("Unpinned", 0x0060a0e0u);
-            full_redraw();
-            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
-            return;
-        } else if (fi >= 0) {
-            gui_toast("Built-in app", 0x00708090u);
-            full_redraw();
-            int32_t _cx, _cy; gui_consume_tick_click(&_cx, &_cy);
-            return;
-        }
     }
 
     /* ── Right-click: context menu on desktop ── */

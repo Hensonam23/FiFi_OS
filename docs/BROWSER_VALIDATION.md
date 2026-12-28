@@ -13,8 +13,11 @@ The long test exposed a separate five-minute idle-blanking problem while video
 was playing. V1.033 implements the standard Wayland idle-inhibition interface
 with mapped/minimized/destroyed surface lifetime checks. Manual locking and an
 already blanked screen remain effective. Firefox advertised/bound the interface
-on the laptop and a December 25 playback run requested an inhibitor; sustained
-playback, pause/idle and wake-up checks remain required.
+on the laptop. A December 25 run requested an inhibitor, completed the entire
+10:01 silent timer without input or display blanking, and logged
+`MediaDecoder::PlaybackEnded`. The client then destroyed its inhibitor.
+Pause/idle and wake-up checks remain required; LibreWolf's intermittent playback
+failure remains open.
 
 The same batch fixes misplaced nested panels and an invisible XWayland root
 that could take browser input. It removes the universal dark chrome text color

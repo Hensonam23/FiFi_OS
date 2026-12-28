@@ -41,6 +41,7 @@ typedef struct {
     uint32_t *frame_buf; /* native frame pixels (frame_w × frame_h) */
     uint32_t *disp_buf;  /* NULL = use frame_buf directly; else = scaled win_w×win_h copy */
     uint64_t content_serial; /* unique across reconnects that reuse a client slot */
+    uint64_t instance_id;
     bool     snapped;
     bool     maximized;    /* fully maximized (zone 3) — top status bar auto-hides */
     uint32_t pre_snap_x, pre_snap_y, pre_snap_w, pre_snap_h;
@@ -57,6 +58,7 @@ typedef struct {
 static int          g_srv_fd      = -1;
 static ipc_client_t g_clients[IPC_MAX_APPS];
 static uint64_t g_content_serial;
+static uint64_t g_instance_serial;
 static int          g_focused_idx = -1;  /* which client has keyboard focus */
 /* gui_next_z defined in gui.c -- shared counter so IPC and built-in windows compare correctly */
 extern uint32_t gui_next_z(void);
@@ -246,6 +248,7 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
         if (req_h > 1080) req_h = 1080;
         if (req_w == 0 || req_h == 0) break;
         if ((uint64_t)req_w * req_h > (64u * 1024u * 1024u / 4u)) break;
+        c->instance_id = ++g_instance_serial;
 
         /* Assign initial z-order */
         c->z_order = gui_next_z();
@@ -280,7 +283,9 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
         c->frame_buf = calloc(c->frame_w * c->frame_h, 4);
         c->content_serial = ++g_content_serial;
 
-        /* New windows steal keyboard focus immediately */
+        /* A newly launched native window owns the keyboard across layers. */
+        __attribute__((weak)) void wayland_clear_kbd_focus(void);
+        if (wayland_clear_kbd_focus) wayland_clear_kbd_focus();
         g_focused_idx = (int)(c - g_clients);
 
         /* Reply with window info */
@@ -1479,6 +1484,21 @@ bool ipc_window_app_id(int slot,char *id,int size) {
         memcpy(id,g_clients[i].app_id,(size_t)n); id[n]=0; return true;
     }
     return false;
+}
+
+uint64_t ipc_window_token(int slot) {
+    for (int i = 0; i < IPC_MAX_APPS; i++) {
+        ipc_client_t *c = &g_clients[i];
+        if (c->active && c->fd >= 0 && c->win_w && slot-- == 0) return c->instance_id;
+    }
+    return 0;
+}
+void ipc_window_close_token(uint64_t token) {
+    if (!token) return;
+    for (int i = 0; i < IPC_MAX_APPS; i++)
+        if (g_clients[i].active && g_clients[i].instance_id == token) {
+            ipc_kill_client(i); return;
+        }
 }
 
 /* Fill title (truncated to title_max-1) and focused flag for the nth window.

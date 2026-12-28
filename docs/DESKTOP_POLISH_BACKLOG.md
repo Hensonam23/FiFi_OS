@@ -1,14 +1,12 @@
 # Desktop polish and hardware follow-up
 
-Updated December 25, 2026 while testing the V1.033 candidate on the Lenovo Legion at
+Updated December 27, 2026 while testing the V1.034 candidate on the Lenovo Legion at
 2560x1600, 240 Hz. This is a work queue, not a list of completed features.
 
 ## Fix first
 
 - Finish the reported freeze investigation and video pause/idle/wake checks.
   Prior-boot logs did not record a compositor crash; do not mark this resolved.
-- Add a dock right-click menu with explicit Close and persistent Pin/Unpin.
-  Right-click must not close a window or remove a favorite immediately.
 - Give the terminal agent visible permission modes and approved retry/recovery;
   keep local inference and protected system-operation boundaries explicit.
 - Measure AI Chat and terminal-agent cold and follow-up latency separately.
@@ -34,10 +32,14 @@ Updated December 25, 2026 while testing the V1.033 candidate on the Lenovo Legio
 - **Window placement and session state.** New windows cluster over each other,
   and Terminal starts in a small default geometry. Specify sensible initial
   sizes, retained geometry/maximization, and recovery when a monitor disappears.
-- **Dock organization.** Real application icons now work. Evaluate grouping
-  multiple windows of one app, clearer running/focused markers and a useful
-  window picker; retain reliable restore/minimize behavior and readable hover
-  titles.
+  Recheck initial keyboard focus after launching a Wayland app from the dock:
+  Firefox reopened correctly, but Ctrl+Q did not reach it until window focus was
+  restored. Use an explicit activation path instead of depending on pointer entry.
+- **Dock organization.** V1.034 groups matching native and Wayland windows
+  under each existing pin. Test the combined icon and keyboard focus after
+  opening Terminal and LibreWolf on the next laptop boot. The menu and launcher
+  on the previous laptop prototype predate grouping. Add a window picker for
+  large groups and test overflow with a full favorites strip on narrow panels.
 - **Top-bar details.** Actions exist and workload profiles are functional.
   Review spacing, text baseline alignment, scaling and tooltips as one system;
   avoid another isolated spacing adjustment without screenshots on the laptop.
@@ -65,6 +67,16 @@ Updated December 25, 2026 while testing the V1.033 candidate on the Lenovo Legio
 
 ## Verified milestones to preserve
 
+- V1.034 adds a taskbar menu for native and Wayland windows: Restore/Minimize,
+  Pin/Unpin and explicit Close. Right-clicking opens/dismisses the menu without
+  executing a command. Calculator pinning, minimizing, restoring and closing
+  passed on the laptop; its pin survived a compositor restart. Firefox pinning
+  resolved its managed launcher and explicit Close respected the client path.
+  Regression tests cover stale/reordered window instances, keyboard navigation,
+  all panel edges and atomic favorites persistence. Full reboot persistence
+  remains part of the installed-build check. All app-launch paths now use the
+  desktop-user helper, including custom shortcuts and Network Monitor; if the
+  helper is missing they fail without a root-execution fallback.
 - Restart testing found Ctrl remained logically pressed after Ctrl+Q closed the
   browser before its key release was routed. V1.031 tracks modifier changes
   while Wayland lacks focus, without delivering those keystrokes to an old or

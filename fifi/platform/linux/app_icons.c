@@ -19,7 +19,7 @@
 extern uint32_t *fifi_load_icon_png(const char *, uint32_t *, uint32_t *);
 enum { MAX_APPS = 96, MAX_ALIASES = 8, THUMB = 128 };
 typedef struct {
-    char stem[64], path[256], alias[MAX_ALIASES][128];
+    char stem[64], path[256], launch[256], alias[MAX_ALIASES][128];
     int aliases;
     uint32_t *pixels, width, height;
     struct timespec mtime;
@@ -92,11 +92,14 @@ static void discover(void) {
         {"Settings","fifi-settings"}, {"Image Viewer","fifi-imageviewer"},
         {"App Store","fifi-appstore"}, {"AI Chat","fifi-aichat"},
         {"Text Editor","fifi-editor"}, {"Calculator","fifi-calc"},
-        {"Gamepad","fifi-gamepad"}
+        {"Gamepad","fifi-gamepad"}, {"System Monitor","fifi-sysmon"},
+        {"Network Monitor","fifi-netmon"}, {"Security Center","fifi-security"},
+        {"WiFi Manager","fifi-wifi"}, {"Proton Config","fifi-proton"}
     };
     for (size_t i = 0; i < sizeof builtin/sizeof builtin[0]; i++) {
         char path[256]; snprintf(path, sizeof path, FIFI_ICON_DIR "/%s.png", builtin[i].id);
         app_t *a = add(builtin[i].label, path);
+        if (a) snprintf(a->launch, sizeof a->launch, "/bin/%s", builtin[i].id);
         if (a && a->aliases == 1) alias(a, builtin[i].id);
     }
     DIR *d = opendir(FIFI_APPS_DIR);
@@ -109,6 +112,7 @@ static void discover(void) {
             char stem[64], path[256]; memcpy(stem, de->d_name, n-3); stem[n-3] = 0;
             snprintf(path, sizeof path, FIFI_APPS_DIR "/%s.png", stem);
             app_t *a = add(stem, path);
+            if (a) snprintf(a->launch, sizeof a->launch, FIFI_APPS_DIR "/%s.sh", stem);
             if (a && a->aliases == 1) extracted_aliases(a);
         }
         closedir(d);
@@ -151,7 +155,7 @@ static void load(app_t *a) {
     }
     a->pixels = p; a->width = w; a->height = h;
 }
-const uint32_t *fifi_app_icon(const char *app_id, const char *title, uint32_t *w, uint32_t *h) {
+static app_t *find_app(const char *app_id, const char *title) {
     discover();
     char id[128], short_id[128], name[128];
     canonical(app_id, id, sizeof id);
@@ -164,6 +168,18 @@ const uint32_t *fifi_app_icon(const char *app_id, const char *title, uint32_t *w
             if (matches(&apps[i], pass == 0 ? id : pass == 1 ? short_id : name)) {
                 found = &apps[i]; break;
             }
+    return found;
+}
+bool fifi_app_launch_path(const char *app_id, const char *title, char *path, size_t size) {
+    app_t *found = find_app(app_id, title);
+    if (!path || !size) return false;
+    path[0] = 0;
+    if (!found || !found->launch[0] || strlen(found->launch) >= size) return false;
+    memcpy(path, found->launch, strlen(found->launch) + 1);
+    return true;
+}
+const uint32_t *fifi_app_icon(const char *app_id, const char *title, uint32_t *w, uint32_t *h) {
+    app_t *found = find_app(app_id, title);
     if (!found) return NULL;
     load(found);
     if (!found->pixels) return NULL;

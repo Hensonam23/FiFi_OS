@@ -178,6 +178,16 @@ int main(void) {
     wayland_toplevel_activate(0);
     assert(!main->minimized && !web->minimized && !other_document->minimized);
     assert(!content->minimized);
+    bool has_focus = false;
+    assert(wayland_toplevel_info(0, NULL, 0, &has_focus) && has_focus);
+    wayland_clear_kbd_focus(); /* native app took the keyboard */
+    assert(wayland_toplevel_info(0, NULL, 0, &has_focus) && !has_focus);
+    wayland_toplevel_activate(0);
+    assert(wayland_has_focus() && !main->minimized);
+    wayland_toplevel_activate(0);
+    assert(main->minimized && !wayland_has_focus());
+    wayland_toplevel_activate(0);
+    assert(!main->minimized && wayland_has_focus());
     request(office, main->xdg_toplevel_id, XDG_TOPLEVEL_SET_MINIMIZED, NULL, 0);
     assert(main->minimized && !web->minimized);
     wayland_toplevel_activate(0);
@@ -186,6 +196,17 @@ int main(void) {
     click(1180, 184);  /* close: ask the client, leaving its save flow in charge */
     assert(event(office, main->xdg_toplevel_id, XDG_TOPLEVEL_CLOSE, 0));
     assert(main->mapped && office->active);
+
+    uint64_t selected = wayland_toplevel_token(0);
+    assert(selected && selected != wayland_toplevel_token(1));
+    office->send_used = 0;
+    wayland_toplevel_close_token(selected);
+    assert(event(office, main->xdg_toplevel_id, XDG_TOPLEVEL_CLOSE, 0));
+    main->instance_id = 0; /* a destroyed/recreated surface has a new identity */
+    assert(wayland_toplevel_token(0) != selected);
+    office->send_used = 0;
+    wayland_toplevel_close_token(selected);
+    assert(!office->send_used); /* old menu cannot close its replacement */
 
     /* xdg-decoration clients can also select server/client frames. */
     wl_new_obj(office, 51, OBJ_TL_DECO, main);

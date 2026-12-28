@@ -642,6 +642,11 @@ extern int g_launchctx_hover;
 void     launchctx_open(int filt_row, int32_t mx, int32_t my);
 int      launchctx_hit(int32_t mx, int32_t my);   /* -1 / 0=pin / 1=desktop */
 void     launchctx_draw(void);
+extern bool g_dockctx_open;
+bool     dockctx_open_at(int32_t x, int32_t y);
+void     dockctx_draw(void);
+bool     dockctx_input(int32_t x, int32_t y, bool left, bool right);
+void     dockctx_key(uint8_t key);
 
 /* ── Taskbar favorites (pinned apps) ─────────────────────────────────── */
 #define FAV_MAX 10
@@ -738,7 +743,11 @@ void     taskbar_draw_tray(void);
 uint64_t logo_eff_w(void);
 uint64_t taskbtn_start_x(void);
 uint64_t taskbtn_w(void);
+bool     taskbar_refresh(void);
+void     taskbar_activate(int slot);
+void     favbar_activate(int pin);
 int      taskbar_running_count(void);
+const char *favbar_builtin_exec(int idx);
 bool     taskbar_task_rect(int slot, uint64_t *x, uint64_t *y, uint64_t *w, uint64_t *h);
 int      taskbar_task_hit(int32_t x, int32_t y);
 void     taskbar_window_tooltip(void);

@@ -188,8 +188,13 @@ for ai_tool in fifi-ai fifi-ai-install fifi-ai-serve fifi-agent; do
 done
 grep -Fq -- '--cors-origins localhost --no-webui' \
     "$ROOT/initramfs/root/usr/bin/fifi-ai-serve"
-grep -Fq 'strcmp(name, "fifi-terminal") == 0' \
+# Every app now crosses the helper, including unlisted/custom launchers.
+# test/presentation/app_launch.c also checks execution and missing-helper behavior.
+grep -Fq '#define FIFI_USER_EXEC "/bin/fifi-user-exec"' \
     "$ROOT/fifi/platform/linux/platform.c"
+test "$(grep -Fc 'execv(user_argv[0], user_argv);' \
+    "$ROOT/fifi/platform/linux/platform.c")" -eq 2
+! grep -Fq 'gui_app_runs_unprivileged' "$ROOT/fifi/platform/linux/platform.c"
 grep -Fq '/bin/fifi-user-exec "$target" --appimage-extract' \
     "$ROOT/initramfs/root/usr/share/fifi/fifi-run"
 ! grep -Fq -- '--no-sandbox' "$ROOT/fifi/apps/browser/browser.c"
@@ -441,20 +446,7 @@ if [[ -n "$install_target" ]]; then
         '../../root' 2>&1 || true)"
     grep -Fq 'operation is not allowed' <<<"$bad_model"
 fi
-grep -Fq 'strcmp(name, "fifi-security") == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
-grep -Fq 'strcmp(name, "fifi-wifi") == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
-grep -Fq 'strcmp(name, "fifi-settings") == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
-grep -Fq 'strcmp(name, "fifi-appstore") == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
-grep -Fq 'strcmp(name, "fifi-browser") == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
-grep -Fq 'strcmp(name, "fifi-installer") == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
-grep -Fq 'strncmp(path, app_library, sizeof(app_library) - 1) == 0' \
-    "$ROOT/fifi/platform/linux/platform.c"
+# App-specific privilege allowlists were replaced by the universal helper above.
 grep -Fq 'chown 1000:1000 /fifi-data/fifi-settings.conf' \
     "$ROOT/initramfs/root/init"
 grep -Fq 'chown 0:1000 "$_audio_dev"' "$ROOT/initramfs/root/init"

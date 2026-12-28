@@ -27,6 +27,17 @@ gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
     -Wl,--gc-sections -o "$TMP/dock-windows"
 "$TMP/dock-windows"
 gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
+    -DFIFI_FAV_PATH="\"$TMP/favorites.conf\"" \
+    -ffunction-sections -fdata-sections "$ROOT/test/presentation/dock_menu.c" \
+    -Wl,--gc-sections -o "$TMP/dock-menu"
+"$TMP/dock-menu"
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation -Wno-format-truncation -Wno-stringop-truncation \
+    -DFIFI_USER_EXEC="\"$TMP/user-exec\"" -DFIFI_LAUNCH_LOG="\"$TMP/launch.log\"" \
+    -DFIFI_CUSTOM_APP="\"$TMP/custom-app\"" \
+    -ffunction-sections -fdata-sections "$ROOT/test/presentation/app_launch.c" \
+    -Wl,--gc-sections -o "$TMP/app-launch"
+"$TMP/app-launch"
+gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
     -ffunction-sections -fdata-sections "$ROOT/test/presentation/ipc_frames.c" \
     -Wl,--gc-sections -o "$TMP/ipc-frames"
 "$TMP/ipc-frames"

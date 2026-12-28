@@ -480,6 +480,7 @@ typedef struct {
      * serial (also written to the X window's WL_SURFACE_SERIAL property) so the
      * X window manager can correlate the X window to this surface. */
     uint64_t     xwl_serial;
+    uint64_t     instance_id;
 } wl_surface_t;
 
 /* "Is a managed toplevel window" — an xdg_toplevel OR a rootless-XWayland X11
@@ -528,6 +529,7 @@ static int         g_wl_fd      = -1;   /* listening socket */
 static wl_client_t g_wl_clients[MAX_WL_CLIENTS];
 static uint32_t    g_global_serial = 1;
 static uint64_t    g_content_serial;
+static uint64_t    g_instance_serial;
 static int         g_w = 1024, g_h = 768;  /* display size — set from framebuffer */
 static char        g_sock_path[128] = {0};
 
@@ -1232,6 +1234,7 @@ static void pointer_constraint_release(wl_client_t *c,
  * popup/menu. Moving the pointer onto a menu must NOT send the toplevel a
  * keyboard-leave — Firefox reads that as the window deactivating and instantly
  * dismisses its (non-grabbing) menu. */
+static void wl_focus_toplevel(wl_client_t *c, wl_surface_t *s);
 static int      g_kbd_ci    = -1;
 static uint32_t g_kbd_sid   = 0;
 
@@ -1499,7 +1502,11 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                     wl_obj_t *bobj = wl_find_obj(c, s->buffer_id);
                     wl_shm_buf_t *src = (bobj && bobj->type == OBJ_BUFFER) ? bobj->data : NULL;
                     if (src && src->data) {
-                        surface_copy_buffer(s, src);  /* sets own_pix/own_w/own_h, mapped */
+                        bool first_map = !s->mapped;
+                        surface_copy_buffer(s, src);
+                        if (first_map && s->mapped && s->xdg_toplevel_id && wl_is_toplevel_role(s)
+                            && !s->minimized && !s->x11_override && !s->is_xwl_root)
+                            wl_focus_toplevel(c, s);
                         /* Honor the opaque region: force full alpha on the pixels
                          * the client declared opaque, so the blend renders the
                          * dialog/window body solid instead of see-through. Done
@@ -3613,6 +3620,7 @@ bool wayland_scene_changed(void) {
 #define SCENE_VALUE(value) do { signature ^= (uint64_t)(value); \
     signature *= UINT64_C(1099511628211); } while (0)
     SCENE_VALUE(g_wl_minimized);
+    SCENE_VALUE(g_kbd_ci); SCENE_VALUE(g_kbd_sid);
     SCENE_VALUE(g_focus_ci); SCENE_VALUE(g_focus_sid);
     if (!g_wl_minimized) {
         for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
@@ -3692,12 +3700,30 @@ bool wayland_toplevel_info(int idx, char *title, int max, bool *focused) {
         int i = 0; for (; t[i] && i < max - 1; i++) title[i] = t[i]; title[i] = '\0';
     }
     if (focused) {
-        uint32_t maxz = 0;
-        for (int i = 0; ; i++) { wl_surface_t *o = wl_nth_toplevel(i, NULL);
-                                 if (!o) break; if (!o->minimized && o->z > maxz) maxz = o->z; }
-        *focused = !g_wl_minimized && !s->minimized && s->z == maxz;
+        int ci = -1;
+        wl_nth_toplevel(idx, &ci);
+        *focused = !s->minimized && wayland_has_focus() &&
+                   g_kbd_ci == ci && g_kbd_sid == s->surface_id;
     }
     return true;
+}
+
+uint64_t wayland_toplevel_token(int idx) {
+    wl_surface_t *s = wl_nth_toplevel(idx, NULL);
+    if (!s) return 0;
+    if (!s->instance_id) s->instance_id = ++g_instance_serial;
+    return s->instance_id;
+}
+void wayland_toplevel_close_token(uint64_t token) {
+    if (!token) return;
+    for (int i = 0; ; i++) {
+        int ci;
+        wl_surface_t *s = wl_nth_toplevel(i, &ci);
+        if (!s) return;
+        if (s->instance_id == token) {
+            toplevel_request_close(&g_wl_clients[ci], s); return;
+        }
+    }
 }
 
 /* Set the minimized flag on ALL toplevel surfaces of a client, so a multi-surface
@@ -3716,32 +3742,33 @@ static void wl_client_set_minimized(int ci, bool m) {
     }
 }
 
-/* Taskbar click: toggle the idx-th window. If it is the frontmost visible window,
- * minimize it; otherwise restore + raise + focus it (standard taskbar behavior). */
+/* New regular windows and taskbar restores take keyboard focus without
+ * waiting for a pointer enter. Popups and subsequent commits never steal it. */
+static void wl_focus_toplevel(wl_client_t *c, wl_surface_t *s) {
+    int ci = (int)(c - g_wl_clients);
+    __attribute__((weak)) void ipc_clear_focus(void);
+    if (ipc_clear_focus) ipc_clear_focus();
+    g_wl_minimized = false;
+    wl_toplevel_raise(s);
+    extern void gui_wl_raise(void);
+    gui_wl_raise();
+    if (g_kbd_ci == ci && g_kbd_sid == s->surface_id) return;
+    if (g_kbd_ci >= 0 && g_kbd_sid) {
+        wl_client_t *ko = &g_wl_clients[g_kbd_ci];
+        if (ko->active) { wl_send_kbd_leave(ko, g_kbd_sid); wl_client_flush(ko); }
+    }
+    wl_send_kbd_enter(c, s->surface_id);
+    wl_client_flush(c);
+    g_kbd_ci = ci; g_kbd_sid = s->surface_id;
+}
+
 void wayland_toplevel_activate(int idx) {
     int ci = -1;
     wl_surface_t *s = wl_nth_toplevel(idx, &ci);
     if (!s || ci < 0) return;
-    uint32_t maxz = 0;
-    for (int i = 0; ; i++) { wl_surface_t *o = wl_nth_toplevel(i, NULL);
-                             if (!o) break; if (!o->minimized && o->z > maxz) maxz = o->z; }
-    if (!s->minimized && !g_wl_minimized && s->z == maxz) {
-        wl_toplevel_set_minimized(&g_wl_clients[ci], s, true);
-        return;
-    }
-    wl_toplevel_set_minimized(&g_wl_clients[ci], s, false);
-    g_wl_minimized = false;
-    wl_toplevel_raise(s);
-    extern void gui_wl_raise(void);
-    gui_wl_raise();                 /* raise the Wayland layer above built-ins/IPC */
-    /* move keyboard focus to this toplevel */
-    if (g_kbd_ci >= 0 && g_kbd_sid && (g_kbd_ci != ci || g_kbd_sid != s->surface_id)) {
-        wl_client_t *ko = &g_wl_clients[g_kbd_ci];
-        if (ko->active) { wl_send_kbd_leave(ko, g_kbd_sid); wl_client_flush(ko); }
-    }
-    wl_send_kbd_enter(&g_wl_clients[ci], s->surface_id);
-    wl_client_flush(&g_wl_clients[ci]);
-    g_kbd_ci = ci; g_kbd_sid = s->surface_id;
+    bool focused = wayland_has_focus() && g_kbd_ci == ci && g_kbd_sid == s->surface_id;
+    wl_toplevel_set_minimized(&g_wl_clients[ci], s, focused);
+    if (!focused) wl_focus_toplevel(&g_wl_clients[ci], s);
 }
 
 /* Show-desktop: minimize (m=true) or restore (m=false) every Wayland toplevel
