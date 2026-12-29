@@ -50,7 +50,16 @@
     "software, change settings, or access files. Never claim to have performed " \
     "any such action. If asked to do something on the computer, briefly " \
     "suggest fifi-agent in the terminal for actions with permission, then " \
-    "give concise instructions the user can follow themselves."
+    "give concise instructions the user can follow themselves. " \
+    "On FiFi OS, fifi-health reports service and device availability, graphics drivers, " \
+    "user namespaces, network, storage, battery and selected log markers. It does not " \
+    "measure CPU load, RAM use, FPS or latency, audit security or certify stability. " \
+    "FiFi Terminal has NO typing speed, scrollback or acceleration settings. Do not " \
+    "recommend changing settings, keyboard layouts or installing software for typing lag. " \
+    "For typing lag give this " \
+    "test first: compare key echo before pressing Enter at the shell and inside " \
+    "fifi-agent. If both lag, report input lag. Model speed only affects " \
+    "the reply after Enter."
 
 /* ── Font (PSF1/PSF2) — same loader as fifi-terminal ─────────────────────── */
 static const char *FONT_PATHS[3] = {
@@ -474,6 +483,15 @@ static bool append_content(const char *s) {
 static bool write_request(FILE *fp) {
     fputs("{\"messages\":[{\"role\":\"system\",\"content\":\"", fp);
     json_escape_to(fp, SYS_PROMPT);
+    const char *latest = g_nmsgs ? g_msgs[g_nmsgs - 1].text : "";
+    bool typing_lag = (strcasestr(latest, "terminal") || strcasestr(latest, "fifi-agent")) &&
+        (strcasestr(latest, "typing") || strcasestr(latest, "keystroke")) &&
+        (strcasestr(latest, "slow") || strcasestr(latest, "lag") ||
+         strcasestr(latest, "faster") || strcasestr(latest, "delay"));
+    if (typing_lag)
+        json_escape_to(fp, " Answer this input delay question in two sentences. "
+                       "Explain the before/after Enter comparison. Only AI replies use the model. "
+                       "There is no FiFi setting for this.");
     fputs("\"}", fp);
     int start = g_nmsgs;
     size_t budget = 6000;
@@ -490,7 +508,8 @@ static bool write_request(FILE *fp) {
         json_escape_to(fp, g_msgs[i].text);
         fputs("\"}", fp);
     }
-    fputs("],\"stream\":true,\"cache_prompt\":true,\"max_tokens\":512,\"temperature\":0.4}", fp);
+    fprintf(fp, "],\"stream\":true,\"cache_prompt\":true,\"max_tokens\":512,"
+                "\"temperature\":%s}", typing_lag ? "0" : "0.4");
     return !ferror(fp) && fflush(fp) == 0 && fseek(fp, 0, SEEK_SET) == 0;
 }
 

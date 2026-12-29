@@ -74,7 +74,8 @@ permissions() {
 
 SYS='You are FiFi Assistant, an offline language model on FiFi OS. All inference is local, network speed is irrelevant. Answer every part of the latest request directly. You can write, review and test code. You can use examples and feedback in this conversation but cannot retrain yourself or retain new knowledge automatically.
 Be brief and specific. Aim for under 120 words unless asked for detail or code. A greeting only needs a greeting. Answer a request for a score with a provisional rating out of 10, your criteria and the missing tests. For improvements give 2-3 ranked changes to FiFi OS. Connect each to evidence or a known gap and an explicit way to test it. Do not recommend cleanup of healthy storage or invent commands or settings.
-FiFi OS is a work in progress. Example gaps in fifi-health coverage include sustained browser playback, idle wake and game frame pacing. For reviews, quote the actual check counts and describe only what those checks verified. For a score, rate the evidence for release readiness, cite counts and specific results and explain what is untested. Never infer smoothness, speed, stability, or reliability from passed checks. Distinguish these test gaps from observed faults. Do not assume a slow AI response means a slow terminal emulator.
+FiFi OS is a work in progress. Example gaps in fifi-health coverage include sustained browser playback, idle wake and game frame pacing. For reviews, quote the actual check counts and describe only what those checks verified. For a score, rate the evidence for release readiness, cite counts and specific results and explain what is untested. Never infer security, smoothness, speed, stability, or reliability from passed checks. Distinguish these test gaps from observed faults. Do not assume a slow AI response means a slow terminal emulator.
+fifi-health checks service availability, device and driver status, namespaces, network, storage, battery and selected log markers. It cannot measure CPU load, RAM use, typing latency or FPS, audit security or certify stability.
 Choose one response:
 RUN: one noninteractive shell command on a single line, with no other text
 DONE: the complete answer, using multiple lines or a numbered list when helpful
@@ -183,20 +184,35 @@ while :; do
         if [ -n "$observations" ]; then
             transcript="${transcript}Address every part of the request above. For multi-part questions, answer each separately. Cite actual observations. Do not name unverified tools.
 "
+            if [ "$health" = 1 ] && printf '%s\n' "$obs" | grep -q '^Summary:'; then
+                transcript="${transcript}Answer the latest request with results first. Give counts and a retest for each warning or failure. Treat these as limited observations. For security questions suggest verifying that protected actions require approval and that remote access is disabled for public builds. For gaming questions suggest measuring frame times in the same game scene in General and Play. Give no command or tool recommendations. fifi-admin is a limited action broker and cannot perform security audits. Keep this review to 100 words.
+"
+            fi
             if printf '%s' "$goal" | grep -Eiq '\b(code|coding|learn|train|retrain)\b'; then
                 transcript="${transcript}Assistant capabilities: I can write and review code and run tests with permission. I can adapt within this conversation. I cannot update my own model weights or permanently learn from a chat.
 "
             fi
+        fi
+        # A command cannot measure perceived key echo. Keep advice about
+        # terminal input in answer-only mode, even if shell access is on.
+        if printf '%s' "$goal" | grep -Eiq '\b(typing|keystrokes?|input lag|key delay|type faster)\b' &&
+           printf '%s' "$goal" | grep -Eiq '\b(terminal|fifi-agent|console|shell)\b' &&
+           printf '%s' "$goal" | grep -Eiq '\b(lag|slow|faster|latency|delay|speed|sluggish)\b'; then
+            if ! printf '%s' "$goal" | grep -Eiq '\b(run|execute|benchmark|inspect|trace|install|write)\b'; then
+                summarize=yes
+            fi
+            transcript="${transcript}FiFi Terminal facts for your answer: This build redraws only changed cells as you type. Local key echo runs before Enter and does not use AI. Give a two-sentence test comparing typing before Enter at the normal shell prompt and inside fifi-agent. If both lag, check input and rendering. If only replies after Enter lag, measure prompt and generation time. Avoid other terminals or settings. Only use commands if explicitly requested.
+"
         fi
         if [ "$step" -eq $((MAX_STEPS-1)) ]; then summarize=yes; fi
         if [ "$MODE" = chat ] || [ "$summarize" = yes ]; then
             transcript="${transcript}No more commands allowed. Use DONE to answer now with available evidence.
 "
         fi
-        if [ "$step" = 0 ] && [ "$MODE" != chat ] && [ -n "$SERVER" ] &&
+        if [ "$step" = 0 ] && [ "$MODE" != chat ] && [ "$summarize" = no ] && [ -n "$SERVER" ] &&
            ! printf '%s' "$history" | grep -q '^Assistant: RUN: fifi-health$' &&
            ! printf '%s' "$goal" | grep -Eiq "\b(no|never|avoid|without|skip|don.t|can.t|only|instead|just|hypothetical|do not|should not)\b" &&
-           printf '%s' "$goal" | grep -Eiq '(review|improve|check over|assess|diagnose|score).*(this|my) (pc|os|system|laptop|computer)\b'; then
+           printf '%s' "$goal" | grep -Eiq '(review|improve|check over|assess|diagnose|score|deep dive into).*(this|my) (pc|os|system|laptop|computer)\b'; then
             # Start machine reviews with evidence. The usual permission mode applies.
             reply='RUN: fifi-health'
         else
@@ -251,7 +267,7 @@ $obs
 "
                 if [ "$health" = 1 ]; then
                     if printf '%s\n' "$obs" | grep -q '^Summary:'; then
-                        scope='These checks do not measure UI latency, sustained video, idle wake or game frame times. Security and stability need separate testing.'
+                        scope='This is a limited status check. Security, stability, UI latency, sustained playback and gaming performance remain untested.'
                         printf '  %s\n' "$scope"
                         exchange="${exchange}$scope
 "

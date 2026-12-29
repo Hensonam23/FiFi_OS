@@ -185,6 +185,14 @@ with open(sys.argv[1],'w') as f:
  json.dump({'choices':[{'message':{'content':sys.argv[2]},'finish_reason':'stop'}],'curl_exit':int(sys.argv[3])},f)
 PY
 }
+fixture 1 "DONE: sample"
+run_session <<< $'why is typing slow in this terminal?\n/exit'
+python3 -c 'import json,sys; assert "RUN:" not in json.load(open(sys.argv[1]))["grammar"]' "$FAKE_REQUEST"
+grep -q 'Local key echo' "$FAKE_REQUEST"
+grep -q 'cannot measure CPU load' "$FAKE_REQUEST"
+run_session <<< $'/permissions confirm\ndeep dive into this OS\nN\n/exit'
+grep -q 'AI wants to run: fifi-health' "$TMP/session"
+grep -q 'declined by user' "$TMP/session"
 # curl can fail even after it wrote [DONE]. A successful old turn must never
 # supply the next turn's status. Retry only the explanation after a write.
 fixture 1 "RUN: printf x >> '$TMP/user-file'"

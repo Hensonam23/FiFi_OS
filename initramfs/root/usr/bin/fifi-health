@@ -108,15 +108,32 @@ for bat in /sys/class/power_supply/BAT*; do
 done
 if [ -n "$battery" ]; then pass "Battery is $battery"; else note 'No battery was detected'; fi
 
-denied=$(dmesg 2>/dev/null | grep -c 'apparmor="DENIED"' || true)
-if [ "$denied" -eq 0 ] 2>/dev/null; then pass 'No AppArmor denials this boot';
-else note "$denied AppArmor denials need review"; fi
+# Missing or inaccessible logs must not turn into passing checks.
+if kernel_log=$(dmesg 2>/dev/null) && [ -n "$kernel_log" ]; then
+    denied=$(printf '%s\n' "$kernel_log" | grep -c 'apparmor="DENIED"')
+    if [ "$denied" -eq 0 ]; then pass 'No AppArmor denials in the current kernel log'
+    else note "$denied AppArmor denials need review"; fi
+else note 'Kernel log unavailable for AppArmor checks'; fi
+unset kernel_log
 
-if [ -f /fifi-data/compositor.log ] && \
-   grep -Eiq '(^|\])[[:space:]]+(segmentation fault|segfault|panic|fatal:|crash(ed|ing)?([ :]|$))' \
-       /fifi-data/compositor.log; then
-    note 'Compositor log contains a severe error marker'
-else pass 'No severe compositor error markers'; fi
+log=/fifi-data/compositor.log
+if [ ! -s "$log" ] || [ ! -r "$log" ]; then
+    note 'Desktop log unavailable for error checks'
+else
+    if grep -Eiq '(^|\])[[:space:]]+(segmentation fault|segfault|panic|fatal:|crash(ed|ing)?([ :]|$))' "$log"; then
+        note 'Compositor log contains a severe error marker'
+    elif [ "$?" -eq 1 ]; then pass 'No severe compositor error markers'
+    else note 'Could not check the desktop log for errors'; fi
+    refused=$(grep -Fc '[ipc] max clients' "$log")
+    if [ "$?" -gt 1 ]; then note 'Could not check the desktop connection limit'
+    elif [ "$refused" -gt 0 ]; then
+        note "Desktop refused $refused app connections at the client limit in this log. Close unused windows and retry launching an app."
+    else pass 'No app connections refused at the desktop client limit'; fi
+fi
 
-printf 'Summary: %d OK, %d warnings, %d failures\n' "$ok" "$warn" "$fail"
+warning_label=warnings
+[ "$warn" -ne 1 ] || warning_label=warning
+failure_label=failures
+[ "$fail" -ne 1 ] || failure_label=failure
+printf 'Summary: %d OK, %d %s, %d %s\n' "$ok" "$warn" "$warning_label" "$fail" "$failure_label"
 [ "$fail" -eq 0 ]

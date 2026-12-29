@@ -100,7 +100,7 @@ compact_output() {
         NR==1 {print; next}
         /^\[Output truncated:|^\[Command timed out|^\[Command cancelled/ {print; next}
         kernel && /apparmor="ALLOWED"/ && !/apparmor="DENIED"/ {audit++; next}
-        health && /^\[OK\]/ && !/Vulkan can use|AppArmor|compositor error/ {next}
+        health && /^\[OK\]/ && !/Vulkan can use|render offload|user namespaces|AppArmor|compositor error/ {next}
         /^\[WARN\]|^\[FAIL\]|^Summary:|apparmor="DENIED"/ {print; next}
         length($0) && (n>=10 || bytes+length($0)>1200) {hidden++; next}
         length($0) {n++; bytes+=length($0); print}

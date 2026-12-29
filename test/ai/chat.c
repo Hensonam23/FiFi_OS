@@ -47,6 +47,14 @@ int main(int argc, char **argv) {
         fclose(fp);
         assert(!strstr(request,"local greeting") && strstr(request,"\"stream\":true"));
         assert(strstr(request,"\"role\":\"user\",\"content\":\"test \\\"quotes\\\"\\n\""));
+        assert(strstr(request, "fifi-health") && strstr(request, "FPS or latency"));
+        msgs_add(ROLE_USER, "Typing in terminal is slow");
+        fp = tmpfile();
+        assert(fp && write_request(fp));
+        memset(request, 0, sizeof request);
+        assert(fread(request, 1, sizeof request - 1, fp) > 0);
+        fclose(fp);
+        assert(strstr(request, "before/after Enter") && strstr(request, "\"temperature\":0}"));
         const char stream[] =
             "data: {\"delta\":{\"role\":\"assistant\",\"content\":null}}\n\n"
             "data: {\"delta\":{\"content\":\"Hello\"}}\n\n"
