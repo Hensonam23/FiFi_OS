@@ -26,6 +26,11 @@ mkdir -p "$APPS"
 # consume the same free space at once.
 exec 9< "$APPS"
 flock -x 9
+if [ "${FIFI_UPDATE_ONLY:-0}" = 1 ] && [ ! -f "$APPS/$name.AppImage" ]; then
+    echo "appstore-install: $name is no longer installed" >&2
+    exit 1
+fi
+. "$(dirname "$0")/appimage-layout.sh"
 status="$APPS/$name.status"
 echo resolving > "$status"
 
@@ -103,7 +108,7 @@ dest="$APPS/$name.AppImage"
 was_installed=0
 [ -f "$dest" ] && was_installed=1   # update/reinstall, not a first install
 ext="$APPS/$name.d"
-[ ! -L "$ext" ] && [ ! -L "$ext/squashfs-root" ] && [ ! -L "$dest" ] && [ ! -d "$dest" ] || {
+program=$(fifi_app_tree "$ext") && [ ! -L "$dest" ] && [ ! -d "$dest" ] || {
     echo error > "$status"; echo "Unexpected app storage path" >&2; exit 1
 }
 stage=$(mktemp -d "$APPS/.install.XXXXXXXX") || { echo error > "$status"; exit 1; }
@@ -111,7 +116,7 @@ cleanup_install() {
     rc=$?
     trap - EXIT
     if [ -d "$stage/previous" ]; then
-        if [ -e "$ext/squashfs-root" ] || ! mv "$stage/previous" "$ext/squashfs-root"; then
+        if [ -e "$program" ] || ! mv -T "$stage/previous" "$program"; then
             echo "appstore-install: previous app kept in $stage/previous" >&2
             echo error > "$status"
             exit 1
@@ -147,17 +152,16 @@ else
     USER_EXEC="${FIFI_USER_EXEC:-/bin/fifi-user-exec}"
     [ -x "$USER_EXEC" ] || { echo "Privilege-drop launcher missing" >&2; exit 1; }
     ( cd "$stage" && "$USER_EXEC" "./$name.AppImage" --appimage-extract 9<&- >/dev/null )
-    [ -d "$stage/squashfs-root" ] && [ ! -L "$stage/squashfs-root" ] &&
-        [ -x "$stage/squashfs-root/AppRun" ] || {
-            echo "AppImage extraction did not produce a launcher" >&2; exit 1
-        }
+    extracted=$(fifi_extracted_app "$stage") || {
+        echo "AppImage extraction did not produce a safe launcher" >&2; exit 1
+    }
     mkdir -p "$ext"
-    if [ -d "$ext/squashfs-root" ]; then
-        mv "$ext/squashfs-root" "$stage/previous"
+    if [ -d "$program" ]; then
+        mv -T "$program" "$stage/previous"
     fi
-    mv "$stage/squashfs-root" "$ext/squashfs-root"
-    if ! mv "$image" "$dest"; then
-        mv "$ext/squashfs-root" "$stage/squashfs-root"
+    mv -T "$extracted" "$program"
+    if ! mv -T "$image" "$dest"; then
+        mv -T "$program" "$extracted"
         exit 1
     fi
     rm -rf "$stage/previous"
@@ -193,7 +197,8 @@ chmod +x "$launcher"
 # in the launcher and the App Store's Installed tab regardless.
 if [ "$was_installed" = 0 ]; then
     touch "$DESKTOP_CONF"
-    if ! grep -q "	$name\$" "$DESKTOP_CONF" 2>/dev/null; then
+    if ! awk -F '\t' -v icon="icon=/fifi-data/apps/$name.sh" \
+        '$1 == icon {found=1} END {exit !found}' "$DESKTOP_CONF"; then
         printf 'icon=%s\t%s\n' "/fifi-data/apps/$name.sh" "$name" >> "$DESKTOP_CONF"
     fi
 fi

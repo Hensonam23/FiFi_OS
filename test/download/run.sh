@@ -17,6 +17,11 @@ mkdir -p squashfs-root
 case "${FIFI_TEST_EXTRACT:-ok}" in
     partial) touch squashfs-root/partial; exit 1;;
     missing) exit 0;;
+    appdir) mv squashfs-root AppDir; ln -s ./AppDir squashfs-root;;
+    outside) rmdir squashfs-root; ln -s "$FIFI_TEST_FIXTURES" squashfs-root; exit 0;;
+    nested) rmdir squashfs-root; ln -s "$FIFI_TEST_FIXTURES" AppDir; ln -s ./AppDir squashfs-root; exit 0;;
+    bad_launcher) ln -s "$FIFI_TEST_FIXTURES/AppRun" squashfs-root/AppRun; exit 0;;
+    partial_appdir) mv squashfs-root AppDir; ln -s ./AppDir squashfs-root; exit 0;;
 esac
 printf '%s\n' "${FIFI_TEST_VERSION:-old}" > squashfs-root/AppRun
 chmod +x squashfs-root/AppRun
@@ -84,7 +89,8 @@ echo "[test-download] updates preserve profiles and reject partial extractions"
 installer="$ROOT/initramfs/root/usr/share/fifi/appstore-install.sh"
 mkdir -p "$APPS/Test.d/profile"
 printf 'preserve me' > "$APPS/Test.d/profile/preferences"
-for failure in partial missing; do
+cp "$FIXTURES/Test.AppImage" "$FIXTURES/AppRun"
+for failure in partial missing outside nested bad_launcher partial_appdir; do
     if FIFI_TEST_EXTRACT="$failure" sh "$installer" owner/repo Test; then
         echo "incomplete extraction was accepted" >&2; exit 1
     fi
@@ -99,6 +105,20 @@ grep -Fxq new "$APPS/Test.d/squashfs-root/AppRun"
 grep -Fxq 'preserve me' "$APPS/Test.d/profile/preferences"
 grep -Fxq done "$APPS/Test.status"
 [[ "$(grep -c 'Test.sh' "$FIFI_DESKTOP_CONF")" = 1 ]]
+
+echo "[test-download] AppDir releases and existing Steam-style links preserve user data"
+FIFI_TEST_VERSION=appdir FIFI_TEST_EXTRACT=appdir sh "$installer" owner/repo Test
+[[ ! -L "$APPS/Test.d/squashfs-root" ]]
+grep -Fxq appdir "$APPS/Test.d/squashfs-root/AppRun"
+mv "$APPS/Test.d/squashfs-root" "$APPS/Test.d/AppDir"
+ln -s ./AppDir "$APPS/Test.d/squashfs-root"
+FIFI_TEST_VERSION=updated FIFI_TEST_EXTRACT=appdir sh "$installer" owner/repo Test
+grep -Fxq updated "$APPS/Test.d/squashfs-root/AppRun"
+grep -Fxq 'preserve me' "$APPS/Test.d/profile/preferences"
+readlink -f "$APPS/Test.d/squashfs-root" | grep -Fxq "$APPS/Test.d/AppDir"
+ln -s "$FIXTURES" "$APPS/Linked.d"
+if sh "$installer" owner/repo Linked; then exit 1; fi
+[[ -x "$FIXTURES/AppRun" ]]
 
 echo "[test-download] a fresh disk install can defer extraction to the desktop user"
 FIFI_DEFER_EXTRACTION=1 FIFI_USER_EXEC="$TMP/missing" sh "$installer" owner/repo Deferred
@@ -138,6 +158,34 @@ sh "$ROOT/initramfs/root/usr/share/fifi/appstore-update-check.sh" LibreWolf
 grep -Fxq 'codeberg:librewolf/bsys6' "$APPS/LibreWolf.src"
 grep -Fq 'https://downloads.test/Test-linux-x86_64-appimage.AppImage|' \
     "$APPS/LibreWolf.update"
+
+echo "[test-download] uninstalled apps stay removed even with leftover update metadata"
+helpers="$ROOT/initramfs/root/usr/share/fifi"
+sh "$installer" owner/repo Former
+printf 'icon=/fifi-data/apps/Former.sh\tFormer\t1\t35\t45\nicon=/other.sh\tFormer\n' >> "$FIFI_DESKTOP_CONF"
+touch "$APPS/Former.update"
+# Preserve the writable config inode inside the root-owned data directory.
+desktop_inode=$(stat -c %i "$FIFI_DESKTOP_CONF")
+sh "$helpers/appstore-uninstall.sh" Former
+[[ "$(stat -c %i "$FIFI_DESKTOP_CONF")" = "$desktop_inode" ]]
+for suffix in src update sha256 url AppImage sh status d; do
+    [[ ! -e "$APPS/Former.$suffix" ]]
+done
+if grep -Fq 'icon=/fifi-data/apps/Former.sh' "$FIFI_DESKTOP_CONF"; then exit 1; fi
+grep -Fq 'icon=/other.sh' "$FIFI_DESKTOP_CONF"
+printf 'owner/repo' > "$APPS/Former.src"
+printf 'old' > "$APPS/Former.url"
+touch "$APPS/Former.update"
+sh "$helpers/appstore-update-check.sh" Former
+[[ ! -e "$APPS/Former.update" ]]
+if FIFI_UPDATE_ONLY=1 sh "$installer" owner/repo Former; then exit 1; fi
+[[ ! -e "$APPS/Former.AppImage" ]]
+if sh "$helpers/appstore-uninstall.sh" '../other'; then exit 1; fi
+mkdir -p "$TMP/stale"
+touch "$TMP/stale/Former.update"
+FIFI_APPS_DIR="$TMP/stale" FIFI_APP_HELPERS="$helpers" \
+    sh "$ROOT/initramfs/root/bin/app-update" -y
+[[ ! -e "$TMP/stale/Former.update" && ! -e "$TMP/stale/Former.AppImage" ]]
 
 echo "[test-download] Browser Setup migrates into the managed app library"
 browser_data="$TMP/browser-data"

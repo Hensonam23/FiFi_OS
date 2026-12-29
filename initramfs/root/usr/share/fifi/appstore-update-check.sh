@@ -47,11 +47,17 @@ resolve() {
 
 check_one() {
     n="$1"
-    [ -f "$APPS/$n.src" ] || return 0
+    case "$n" in ''|.|..|*[!a-zA-Z0-9_.+-]*) return 1 ;; esac
+    if [ ! -f "$APPS/$n.AppImage" ] || [ ! -f "$APPS/$n.src" ]; then
+        rm -f "$APPS/$n.update"
+        return 0
+    fi
     cur=$(cat "$APPS/$n.url" 2>/dev/null)
     cur_sha=$(cat "$APPS/$n.sha256" 2>/dev/null)
     source_spec=$(cat "$APPS/$n.src")
     pair=$(resolve "$source_spec")
+    # A removal may have finished while the network request was running.
+    [ -f "$APPS/$n.AppImage" ] && [ -f "$APPS/$n.src" ] || return 0
     new="${pair%|*}"
     new_sha="${pair##*|}"
     # Resolution failed (offline / API error): keep any existing marker rather

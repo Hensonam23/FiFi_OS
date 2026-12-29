@@ -619,7 +619,9 @@ case "$target" in
     *.AppImage)
         base=$(basename "$target" .AppImage)
         ext="$(dirname "$target")/$base.d"
-        if [ ! -x "$ext/squashfs-root/AppRun" ]; then
+        . /usr/share/fifi/appimage-layout.sh
+        if ! fifi_extracted_app "$ext" >/dev/null; then
+            fifi_app_tree "$ext" >/dev/null || exit 1
             mkdir -p "$ext"
             chown 1000:1000 "$ext"
             # Publish only a complete extraction. Previously a failed first
@@ -627,16 +629,20 @@ case "$target" in
             (
                 exec 9< "$(dirname "$target")"
                 flock -x 9
-                [ ! -x "$ext/squashfs-root/AppRun" ] || exit 0
+                if fifi_extracted_app "$ext" >/dev/null; then exit 0; fi
+                program=$(fifi_app_tree "$ext") || exit 1
                 tmp=$(mktemp -d "$ext/.extract.XXXXXXXX")
                 trap 'rm -rf "$tmp"' EXIT
                 chown 1000:1000 "$tmp"
                 ( cd "$tmp" && /bin/fifi-user-exec "$target" --appimage-extract 9<&- >/dev/null )
-                [ ! -L "$tmp/squashfs-root" ] && [ -x "$tmp/squashfs-root/AppRun" ] || exit 1
-                if [ -e "$ext/squashfs-root" ]; then
-                    mv "$ext/squashfs-root" "$tmp/incomplete"
+                extracted=$(fifi_extracted_app "$tmp") || exit 1
+                if [ -e "$program" ]; then
+                    mv -T "$program" "$tmp/incomplete"
                 fi
-                mv "$tmp/squashfs-root" "$ext/squashfs-root"
+                mv -T "$extracted" "$program" || {
+                    [ ! -d "$tmp/incomplete" ] || mv -T "$tmp/incomplete" "$program"
+                    exit 1
+                }
             )
         fi
         # Refresh the managed icon when an older installer chose another app's

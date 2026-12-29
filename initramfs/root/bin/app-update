@@ -36,6 +36,11 @@ updates=""
 for u in "$APPS"/*.update; do
     [ -e "$u" ] || continue
     n=${u##*/}; n=${n%.update}
+    case "$n" in ''|.|..|*[!a-zA-Z0-9_.+-]*) continue ;; esac
+    if [ ! -f "$APPS/$n.AppImage" ] || [ ! -f "$APPS/$n.src" ]; then
+        rm -f "$u"
+        continue
+    fi
     updates="$updates $n"
 done
 
@@ -62,7 +67,7 @@ for n in $updates; do
         continue
     fi
     echo "Updating $n ..."
-    if sh "$HELPERS/appstore-install.sh" "$src" "$n"; then
+    if FIFI_UPDATE_ONLY=1 sh "$HELPERS/appstore-install.sh" "$src" "$n"; then
         rm -f "$APPS/$n.update"
         echo "  $n updated."
     else

@@ -572,6 +572,7 @@ static void start_update(int fd, int i) {
         setsid();
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul,0); dup2(nul,1); dup2(nul,2); }
+        setenv("FIFI_UPDATE_ONLY", "1", 1);
         execl("/bin/sh", "sh", APP_INSTALLER, source,
               g_inst[i].name, (char*)NULL);
         _exit(127);
