@@ -69,6 +69,9 @@ gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
 gcc -std=c11 -O2 -Wall -Wextra -Werror \
     "$ROOT/fifi/apps/terminal/terminal.c" -o "$TMP/fifi-terminal"
 "$TMP/fifi-terminal" --reflow-test
+gcc -std=c11 -O2 -Wall -Wextra -Werror \
+    "$ROOT/test/presentation/terminal_damage.c" -o "$TMP/terminal-damage"
+"$TMP/terminal-damage"
 gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
     -ffunction-sections -fdata-sections \
     "$ROOT/test/presentation/window_controls.c" -Wl,--gc-sections \

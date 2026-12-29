@@ -123,6 +123,7 @@ static int g_active = 0;
 static int       g_win_w  = DEF_WIN_W;
 static int       g_win_h  = DEF_WIN_H;
 static uint32_t *g_fb     = NULL;
+static bool      g_repaint = true;
 static int       g_ipc_fd = -1;
 static uint8_t   g_prev_btns = 0;
 /* Last known cursor position — used to draw hover feedback on the tab-bar
@@ -398,6 +399,7 @@ static void tab_putc(Tab *t, uint8_t c) {
             if (semi) {
                 int osc_n = atoi(t->csibuf);
                 if (osc_n == 0 || osc_n == 1 || osc_n == 2) {
+                    g_repaint = true;
                     strncpy(t->title, semi + 1, 63); t->title[63] = '\0';
                 }
             }
@@ -666,16 +668,29 @@ static void render_tabbar(void) {
     }
 }
 
-static void render_content(Tab *t) {
+/* The compositor retains pixels. Compare the visible grid after each PTY
+ * batch so echoes, escape sequences and streamed output share one path. */
+typedef struct { int x, y, w, h; } Damage;
+static Cell painted[MAX_ROWS][MAX_COLS];
+static int painted_cx = -1, painted_cy = -1, painted_sb;
+static uint32_t painted_bg;
+
+static Damage render_content(Tab *t, bool full) {
     int cw = g_font.advance;
     int ch = g_font.height + 1;
     int ox = PAD;
     int oy = CONTENT_Y + PAD;
     int content_h = g_win_h - CONTENT_Y;
 
-    fb_fill(0, CONTENT_Y, g_win_w, content_h, t->bg);
+    int left = g_win_w, top = g_win_h, right = 0, bottom = 0;
+    int cx = t->cur_hide || t->sb_off ? -1 : t->cx;
+    int cy = t->cur_hide || t->sb_off ? -1 : t->cy;
+    full = full || t->sb_off || t->sb_n != painted_sb || t->bg != painted_bg;
+    if (full) fb_fill(0, CONTENT_Y, g_win_w, content_h, t->bg);
 
     for (int row = 0; row < t->rows; row++) {
+        if (!full && row != painted_cy && row != cy &&
+            !memcmp(painted[row], t->cells[row], t->cols * sizeof(Cell))) continue;
         for (int col = 0; col < t->cols; col++) {
             Cell *ce;
             if (t->sb_off > 0 && row < t->sb_off) {
@@ -688,6 +703,14 @@ static void render_content(Tab *t) {
             int px = ox + col * cw;
             int py = oy + row * ch;
             if (px + cw > g_win_w - 14) break;  /* leave space for scrollbar */
+            Cell *old = &painted[row][col];
+            if (!full && !(col == painted_cx && row == painted_cy) &&
+                !(col == cx && row == cy) && !memcmp(ce, old, sizeof(Cell))) continue;
+            *old = *ce;
+            if (px < left) left = px;
+            if (py < top) top = py;
+            if (px + cw > right) right = px + cw;
+            if (py + ch > bottom) bottom = py + ch;
             fb_fill(px, py, cw, ch, ce->bg);
             if (ce->cp && ce->cp != ' ')
                 fb_glyph(px, py, ce->cp, ce->fg, ce->bg);
@@ -708,6 +731,16 @@ static void render_content(Tab *t) {
             fb_fill(px, py, 2, ch, t->fg);
     }
 
+    painted_cx = cx;
+    painted_cy = cy;
+    painted_sb = t->sb_n;
+    painted_bg = t->bg;
+    if (!full) {
+        if (bottom > g_win_h) bottom = g_win_h;
+        if (left >= right || top >= bottom) return (Damage){0};
+        return (Damage){left, top, right - left, bottom - top};
+    }
+
     /* Scrollbar */
     {
         int sb_x = g_win_w - 14;
@@ -724,12 +757,7 @@ static void render_content(Tab *t) {
             fb_fill(sb_x + 2, ty, 10, thumb, 0xFF4a6080u);
         }
     }
-}
-
-static void render(void) {
-    if (!g_fb) return;
-    render_tabbar();
-    if (g_n_tabs > 0) render_content(&g_tabs[g_active]);
+    return (Damage){0, 0, g_win_w, g_win_h};
 }
 
 /* ── IPC helpers ─────────────────────────────────────────────────────────── */
@@ -738,8 +766,11 @@ static void ipc_send(int fd, uint32_t type, const void *data, uint32_t len) {
 }
 
 static void send_frame(int fd) {
-    if (!g_fb) return;
-    (void)fifi_app_ipc_send_frame(fd, (uint16_t)g_win_w, (uint16_t)g_win_h, g_fb);
+    if (!g_fb || !g_n_tabs) return;
+    if (g_repaint) render_tabbar();
+    Damage d = render_content(&g_tabs[g_active], g_repaint);
+    g_repaint = d.w && !fifi_app_ipc_send_region(fd, g_win_w, g_win_h, g_fb,
+                                                  d.x, d.y, d.w, d.h);
 }
 
 /* ── Font size change ────────────────────────────────────────────────────── */
@@ -1100,8 +1131,8 @@ int main(int argc, char **argv) {
     /* Open first tab */
     tab_new();
 
-    render();
     send_frame(sock);
+    g_tabs[g_active].dirty = false;
 
     /* ── Event loop ── */
     uint8_t  in_hdr[8];
@@ -1238,6 +1269,11 @@ int main(int argc, char **argv) {
         }
         if (pfds[0].revents & (POLLHUP | POLLERR)) { running = false; break; }
 
+        /* Damage from window events (including restore after the compositor
+         * discarded minimized frames) must always refresh the entire surface. */
+        for (int i = 0; i < g_n_tabs; i++)
+            if (g_tabs[i].dirty) g_repaint = true;
+
         /* ── PTY output for each tab ── */
         for (int i = 0; i < g_n_tabs; i++) {
             int fi = tab_pfd_base + i;
@@ -1266,7 +1302,6 @@ int main(int argc, char **argv) {
         for (int i = 0; i < g_n_tabs; i++) if (g_tabs[i].dirty) { need_render = true; break; }
 
         if (need_render && g_fb) {
-            render();
             send_frame(sock);
             for (int i = 0; i < g_n_tabs; i++) g_tabs[i].dirty = false;
         }
