@@ -72,6 +72,8 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror \
 gcc -std=c11 -O2 -Wall -Wextra -Werror \
     "$ROOT/test/presentation/terminal_damage.c" -o "$TMP/terminal-damage"
 "$TMP/terminal-damage"
+gcc -std=c11 -O2 "$ROOT/test/presentation/file_actions.c" -o "$TMP/file-actions"
+"$TMP/file-actions" "$TMP/files"
 gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \
     -ffunction-sections -fdata-sections \
     "$ROOT/test/presentation/window_controls.c" -Wl,--gc-sections \

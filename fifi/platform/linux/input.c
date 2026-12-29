@@ -469,6 +469,13 @@ static void kb_push_internal(uint8_t c) {
     }
 }
 
+/* Global shortcuts launch or close windows. Only the first physical press
+ * may trigger them. Keep text entry and volume adjustment repeatable. */
+static bool shortcut_repeat(uint16_t code, int value) {
+    return value == 2 && (code == KEY_CAPSLOCK ||
+                          (code >= KEY_F1 && code <= KEY_F7));
+}
+
 static bool handle_mute_key(uint16_t code, int value) {
     if (code != KEY_MUTE) return false;
     if (value == 1) kb_push_internal(FIFI_KEY_AUDIO_MUTE);
@@ -1270,7 +1277,8 @@ static void input_poll_mode(bool poll_pointer, bool poll_controls) {
                 }
                 continue;
             }
-            if (handle_mute_key((uint16_t)ev.code, ev.value)) continue;
+            if (shortcut_repeat((uint16_t)ev.code, ev.value) ||
+                handle_mute_key((uint16_t)ev.code, ev.value)) continue;
             /* Always enqueue raw evdev event for Wayland key forwarding */
             raw_key_push((uint16_t)ev.code, ev.value ? 1 : 0);
 

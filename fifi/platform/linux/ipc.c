@@ -28,7 +28,7 @@ __attribute__((weak)) void gui_toast_extern(const char *msg, uint32_t col);
 __attribute__((weak)) void gui_snap_focused(int zone);
 
 #define FIFI_SOCK     "/tmp/fifi-compositor.sock"
-#define IPC_MAX_APPS  8
+#define IPC_MAX_APPS  16
 
 typedef struct {
     int      fd;

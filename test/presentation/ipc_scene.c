@@ -47,7 +47,9 @@ static void frame(ipc_client_t *c, uint32_t x, uint32_t y, uint32_t color) {
 int main(void) {
     con.w = con.pitch32 = 256; con.h = 128; g_back = software;
     int pair[2]; assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-    ipc_client_t *a = &g_clients[0], *b = &g_clients[1];
+    assert(IPC_MAX_APPS >= 16);
+    const int last = IPC_MAX_APPS - 1;
+    ipc_client_t *a = &g_clients[0], *b = &g_clients[last];
     a->active = true; a->fd = pair[0];
     const uint16_t dimensions[] = {120, 80};
     ipc_dispatch(a, IPC_APP_CONNECT, (const uint8_t *)dimensions, sizeof dimensions);
@@ -88,7 +90,7 @@ int main(void) {
     /* A client-side alpha byte of zero is still opaque native XRGB. */
     b->minimized = true; render(); pixel(70, 80, 0xff0000);
     b->minimized = false;
-    ipc_apply_snap(1, 3);
+    ipc_apply_snap(last, 3);
     assert(b->win_y == desk_top() && b->win_h == desk_avail());
     assert(!ipc_topmost_z_at(200, 11) && ipc_topmost_z_at(200, 12));
     render(); pixel(200, 6, 0);
@@ -96,11 +98,11 @@ int main(void) {
     assert(b->win_y == 0 && b->win_h == 128);
     top_inset = 12; ipc_work_area_changed();
     assert(b->win_y == 12 && b->win_h == 116);
-    ipc_unsnap(1);
+    ipc_unsnap(last);
     assert(b->win_x == 45 && b->win_y == 45);
     /* Scaling updates the cached body and preserves window stacking. */
-    ipc_apply_snap(1, 1); render(); pixel(70, 80, 0x00ff00);
-    ipc_unsnap(1); render(); pixel(70, 80, 0x00ff00);
+    ipc_apply_snap(last, 1); render(); pixel(70, 80, 0x00ff00);
+    ipc_unsnap(last); render(); pixel(70, 80, 0x00ff00);
     serial = b->content_serial;
     ipc_free_client(b); assert(ipc_scene_changed());
     int replacement[2]; assert(socketpair(AF_UNIX, SOCK_STREAM, 0, replacement) == 0);

@@ -7,6 +7,7 @@
  * Build: gcc -O2 -static -o fifi-filebrowser filebrowser.c
  */
 
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,6 +152,7 @@ static int entry_cmp(const void *a, const void *b) {
 }
 
 static void load_dir(const char *path) {
+    g_confirm_delete = g_renaming = false;
     g_nentries = 0;
     g_selected = 0;
     g_scroll   = 0;
@@ -246,11 +248,11 @@ static void render(uint32_t *fb) {
         font_draw_str(fb, "  Rename: Enter to confirm, Esc to cancel",
                       0, foot_y, C_WHITE);
     } else if (g_confirm_delete) {
-        font_draw_str(fb, "  CONFIRM DELETE: press d again  (any other key cancels)",
+        font_draw_str(fb, "  Delete selected item? Y confirms, any other key cancels",
                       0, foot_y, C_WARN);
     } else {
         char foot[128];
-        snprintf(foot, sizeof(foot), "  %d items  F5:rename  d:del  n:mkdir  r:reload  c:copy  q:quit",
+        snprintf(foot, sizeof(foot), "  %d items  e:rename  d:del  n:mkdir  r:reload  c:copy  q:quit",
                  g_nentries);
         font_draw_str(fb, foot, 0, foot_y, C_GREY);
     }
@@ -266,13 +268,49 @@ static void send_frame(int fd, uint32_t *pixels) {
 }
 
 /* ── Navigation helpers ──────────────────────────────────────────────────── */
-#define KEY_UP    0x48   /* custom — compositor maps up arrow */
-#define KEY_DOWN  0x50
+#define KEY_UP    0x82
+#define KEY_DOWN  0x83
+#define KEY_DEL   0x84
 #define KEY_ENTER 0x0D
 #define KEY_ESC   0x1B
 #define KEY_BS    0x08
 #define KEY_F5    0x8Eu  /* FIFI_KEY_F5 — rename */
 #define KEY_q     'q'
+
+/* Only a separate confirmation key can remove the selected item.
+ * Consume cancellation keys too, so N cannot also create a directory. */
+static bool delete_key(int sock, uint8_t key) {
+    if (!g_confirm_delete) {
+        if (key != 'd' && key != 'D' && key != KEY_DEL) return false;
+        g_confirm_delete = g_selected >= 0 && g_selected < g_nentries;
+        return true;
+    }
+    g_confirm_delete = false;
+    if ((key != 'y' && key != 'Y') || g_selected < 0 || g_selected >= g_nentries)
+        return true;
+    Entry *entry = &g_entries[g_selected];
+    char fullpath[1280], message[288];
+    snprintf(fullpath, sizeof(fullpath), "%s/%s", g_path, entry->name);
+    int ret = entry->is_dir ? rmdir(fullpath) : unlink(fullpath);
+    if (ret == 0) {
+        snprintf(message, sizeof(message), "Deleted: %s", entry->name);
+        load_dir(g_path);
+    } else {
+        snprintf(message, sizeof(message), "Delete failed: %s", strerror(errno));
+    }
+    ipc_send_msg(sock, IPC_NOTIFY, message, (uint32_t)strlen(message));
+    return true;
+}
+
+static int rename_entry(const char *oldpath, const char *newpath) {
+    if (strchr(g_rename_buf, '/') || !strcmp(g_rename_buf, ".") ||
+        !strcmp(g_rename_buf, "..")) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!strcmp(oldpath, newpath)) return 0;
+    return renameat2(AT_FDCWD, oldpath, AT_FDCWD, newpath, RENAME_NOREPLACE);
+}
 
 static int g_visible(void) {
     return (g_h - TITLE_H - HDR_H - FOOT_H) / ITEM_H;
@@ -388,7 +426,10 @@ int main(void) {
                         memcpy(&type,   in_hdr,     4);
                         memcpy(&in_plen, in_hdr + 4, 4);
                         if (in_plen > 65536) { in_got = 0; break; }
-                        if (in_plen > 0) {
+                        if (in_plen == 0) {
+                            if (type == IPC_INVALIDATE) dirty = true;
+                            in_got = 0;
+                        } else {
                             in_pld  = malloc(in_plen);
                             in_pgot = 0;
                         }
@@ -419,14 +460,14 @@ int main(void) {
                                                  g_path, g_entries[g_selected].name);
                                         snprintf(newpath, sizeof(newpath), "%s/%.*s",
                                                  g_path, g_rename_len, g_rename_buf);
-                                        if (rename(oldpath, newpath) == 0) {
+                                        if (rename_entry(oldpath, newpath) == 0) {
                                             ipc_send_msg(sock, IPC_NOTIFY, "Renamed", 7);
                                             load_dir(g_path);
                                         } else {
                                             char ntxt[80];
-                                            uint32_t nlen = (uint32_t)snprintf(ntxt, sizeof(ntxt),
+                                            snprintf(ntxt, sizeof(ntxt),
                                                 "Rename failed: %s", strerror(errno));
-                                            ipc_send_msg(sock, IPC_NOTIFY, ntxt, nlen);
+                                            ipc_send_msg(sock, IPC_NOTIFY, ntxt, (uint32_t)strlen(ntxt));
                                         }
                                     }
                                     dirty = true;
@@ -446,11 +487,13 @@ int main(void) {
                                 goto msg_done;
                             }
 
-                            /* Any key other than 'd' cancels pending delete */
-                            if (key != 'd' && key != 'D') g_confirm_delete = false;
-                            if (key == KEY_UP || key == 'A') {   /* up arrow via ANSI */
+                            if (delete_key(sock, key)) {
+                                dirty = true;
+                                goto msg_done;
+                            }
+                            if (key == KEY_UP) {
                                 if (g_selected > 0) { g_selected--; clamp_scroll(); redraw = true; }
-                            } else if (key == KEY_DOWN || key == 'B') {
+                            } else if (key == KEY_DOWN) {
                                 if (g_selected < g_nentries - 1) { g_selected++; clamp_scroll(); redraw = true; }
                             } else if (key == KEY_ENTER || key == '\r' || key == '\n') {
                                 nav_enter(sock, fb);
@@ -468,32 +511,6 @@ int main(void) {
                                     ipc_send_msg(sock, IPC_CLIP_SET, fullpath,
                                                  (uint32_t)strlen(fullpath));
                                 }
-                            } else if (key == 'd' || key == 'D') {
-                                if (g_nentries > 0 && g_selected < g_nentries) {
-                                    if (!g_confirm_delete) {
-                                        g_confirm_delete = true;
-                                        redraw = true;
-                                    } else {
-                                        g_confirm_delete = false;
-                                        char fullpath[1280];
-                                        snprintf(fullpath, sizeof(fullpath), "%s/%s",
-                                                 g_path, g_entries[g_selected].name);
-                                        int ret = g_entries[g_selected].is_dir
-                                                  ? rmdir(fullpath) : unlink(fullpath);
-                                        char ntxt[128];
-                                        uint32_t nlen;
-                                        if (ret == 0) {
-                                            nlen = (uint32_t)snprintf(ntxt, sizeof(ntxt),
-                                                "Deleted: %s", g_entries[g_selected].name);
-                                            load_dir(g_path);
-                                        } else {
-                                            nlen = (uint32_t)snprintf(ntxt, sizeof(ntxt),
-                                                "Delete failed: %s", strerror(errno));
-                                        }
-                                        ipc_send_msg(sock, IPC_NOTIFY, ntxt, nlen);
-                                        dirty = true;
-                                    }
-                                }
                             } else if (key == 'n' || key == 'N') {
                                 char newdir[1280];
                                 snprintf(newdir, sizeof(newdir), "%s/NewFolder", g_path);
@@ -503,14 +520,14 @@ int main(void) {
                                     dirty = true;
                                 } else {
                                     char ntxt[64];
-                                    uint32_t nlen = (uint32_t)snprintf(ntxt, sizeof(ntxt),
+                                    snprintf(ntxt, sizeof(ntxt),
                                         "mkdir failed: %s", strerror(errno));
-                                    ipc_send_msg(sock, IPC_NOTIFY, ntxt, nlen);
+                                    ipc_send_msg(sock, IPC_NOTIFY, ntxt, (uint32_t)strlen(ntxt));
                                 }
                             } else if (key == 'r' || key == 'R') {
                                 load_dir(g_path);
                                 dirty = true;
-                            } else if (key == KEY_F5) {
+                            } else if (key == KEY_F5 || key == 'e' || key == 'E') {
                                 if (g_nentries > 0 && g_selected < g_nentries) {
                                     g_renaming = true;
                                     g_rename_len = (int)strlen(g_entries[g_selected].name);
@@ -531,8 +548,12 @@ int main(void) {
                             memcpy(&my, in_pld + 4, 4);
                             btns = in_pld[8];
                             if (in_plen >= 10) scroll = (int8_t)in_pld[9];
+                            if ((btns || scroll) && (g_confirm_delete || g_renaming)) {
+                                g_confirm_delete = g_renaming = false;
+                                dirty = true;
+                            }
                             /* Scroll wheel: move selection and scroll */
-                            if (scroll != 0) {
+                            if (scroll != 0 && g_nentries > 0) {
                                 g_selected += scroll;
                                 if (g_selected < 0) g_selected = 0;
                                 if (g_selected >= g_nentries) g_selected = g_nentries - 1;
@@ -614,10 +635,6 @@ int main(void) {
                         free(in_pld); in_pld = NULL;
                         in_got = 0; in_plen = 0; in_pgot = 0;
                     }
-                } else {
-                    /* Zero-length message fully received */
-                    if (type == IPC_INVALIDATE) dirty = true;
-                    in_got = 0; in_plen = 0; in_pgot = 0;
                 }
             }
         }
