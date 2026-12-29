@@ -9,6 +9,8 @@ fail() { echo "[rollback] ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || [ "${FIFI_ALLOW_UNPRIVILEGED_TEST:-0}" = 1 ] ||
     fail "root broker required"
 
+. "${FIFI_UPDATE_STATE_LIB:-/usr/share/fifi/update-state.sh}"
+fifi_lock_update
 was_pending=0
 [ -s "$DATA_ROOT/os-build-id.pending" ] && was_pending=1
 slot=$(FIFI_DATA_ROOT="$DATA_ROOT" "$SLOT_TOOL" rollback) ||
@@ -18,9 +20,13 @@ if [ "$was_pending" = 0 ] && [ -f "$DATA_ROOT/os-build-id.prev" ]; then
     current=""
     [ -f "$DATA_ROOT/os-build-id" ] &&
         read -r current < "$DATA_ROOT/os-build-id"
-    mv "$DATA_ROOT/os-build-id.prev" "$DATA_ROOT/os-build-id"
-    [ -n "$current" ] &&
-        printf '%s\n' "$current" > "$DATA_ROOT/os-build-id.prev"
+    previous=$(cat "$DATA_ROOT/os-build-id.prev")
+    fifi_write_build_id "$DATA_ROOT/os-build-id" "$previous"
+    if [ -n "$current" ]; then
+        fifi_write_build_id "$DATA_ROOT/os-build-id.prev" "$current"
+    else
+        rm -f "$DATA_ROOT/os-build-id.prev"
+    fi
 fi
 rm -f "$DATA_ROOT/os-build-id.pending"
 

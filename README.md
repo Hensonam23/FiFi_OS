@@ -153,6 +153,10 @@ fifi pkg list          # list signed native FiFi packages
   selected automatically so a failed update returns to the previous working
   system. Safe graphics and manual recovery live under **Advanced options**,
   and `update rollback` remains available from the terminal.
+- `fifi version` and `update --check` report a staged OS update even offline.
+  Reboot once to try it. The updater protects the previous slot until
+  confirmation or rollback. Reinstalling a build after a failed boot gives
+  it one fresh attempt.
 - Existing installations migrate their matching EFI GRUB menu automatically on the first hardened boot. The old menu is retained as `grub.cfg.before-ab-migration`; unrelated EFI partitions are never rewritten.
 - `app-update` updates apps only.
 - A bootable USB includes **Update Installed FiFi OS**: select it once and FiFi

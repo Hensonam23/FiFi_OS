@@ -13,13 +13,17 @@ if [ "${1:-}" = "--if-present" ]; then
     shift
 fi
 
+. "${FIFI_UPDATE_STATE_LIB:-/usr/share/fifi/update-state.sh}"
+fifi_lock_update || exit 1
 USB_MNT=/mnt/fifi-upd-src
 TGT_MNT=/mnt/fifi-upd-dst
 SLOT_TOOL="${FIFI_BOOT_SLOTS:-/bin/fifi-boot-slots}"
 mkdir -p "$USB_MNT" "$TGT_MNT"
 TGT_MOUNTED=0
 
+pending_new=""
 cleanup() {
+    [ -z "$pending_new" ] || rm -f "$pending_new"
     umount "$USB_MNT" 2>/dev/null || true
     [ "$TGT_MOUNTED" = 1 ] && umount "$TGT_MNT" 2>/dev/null || true
     rmdir "$USB_MNT" 2>/dev/null || true
@@ -107,13 +111,17 @@ log "Validating source images..."
 gzip -t "$USB_MNT/boot/initramfs.cpio.gz" ||
     fail "source initramfs failed gzip validation"
 
+[ ! -s "$TGT_MNT/os-build-id.pending" ] || fail "a previous update awaits reboot"
 log "Installing kernel and initramfs into the inactive boot slot..."
 attempt="usb-$(sha256sum "$USB_MNT/boot/bzImage" | awk '{print substr($1,1,16)}')"
+pending_new=$(fifi_stage_build_id "$TGT_MNT/os-build-id.pending" "$attempt") ||
+    fail "could not prepare pending build marker"
 slot=$(FIFI_DATA_ROOT="$TGT_MNT" "$SLOT_TOOL" install \
     "$USB_MNT/boot/bzImage" "$USB_MNT/boot/initramfs.cpio.gz" "$attempt") ||
     fail "inactive-slot installation failed; the active slot is unchanged"
-[ -s /etc/fifi-build-id ] &&
-    cp /etc/fifi-build-id "$TGT_MNT/os-build-id.pending"
+mv -fT "$pending_new" "$TGT_MNT/os-build-id.pending" ||
+    fail "could not record pending build"
+pending_new=""
 
 # The new image runs security/data migrations immediately at boot, then updates
 # installed applications as soon as the saved network connection is available.

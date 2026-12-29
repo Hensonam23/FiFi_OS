@@ -49,6 +49,8 @@ within_limit "$source_tag" 256 || {
     exit 1
 }
 
+. "${FIFI_UPDATE_STATE_LIB:-/usr/share/fifi/update-state.sh}"
+fifi_lock_update
 pending_build=""
 [ -s "$PENDING_BUILD_FILE" ] && read -r pending_build < "$PENDING_BUILD_FILE"
 [ -z "$pending_build" ] || {
@@ -62,10 +64,11 @@ signature_new="$BOOT/.fifi-update.manifest.sig.new"
 kernel_new="$BOOT/bzImage.new"
 initramfs_new="$BOOT/initramfs.cpio.gz.new"
 tag_new="$BOOT/.fifi-update.tag.new"
-build_prev_new="$DATA_ROOT/.os-build-id.prev.new"
+build_prev_new=""
+pending_new=""
 cleanup() {
     rm -f "$manifest_new" "$signature_new" "$kernel_new" \
-          "$initramfs_new" "$tag_new" "$build_prev_new"
+          "$initramfs_new" "$tag_new" "$build_prev_new" "$pending_new"
 }
 trap cleanup EXIT
 
@@ -137,7 +140,10 @@ esac
 
 previous_build=""
 [ -s "$BUILD_FILE" ] && read -r previous_build < "$BUILD_FILE"
-[ -n "$previous_build" ] && printf '%s\n' "$previous_build" > "$build_prev_new"
+if [ -n "$previous_build" ]; then
+    build_prev_new=$(fifi_stage_build_id "$BUILD_FILE.prev" "$previous_build")
+fi
+pending_new=$(fifi_stage_build_id "$PENDING_BUILD_FILE" "$build_id")
 
 echo "Installing the verified image into the inactive boot slot..."
 new_slot=$(FIFI_DATA_ROOT="$DATA_ROOT" "$SLOT_TOOL" install \
@@ -146,10 +152,10 @@ new_slot=$(FIFI_DATA_ROOT="$DATA_ROOT" "$SLOT_TOOL" install \
     exit 1
 }
 
-[ -n "$previous_build" ] && mv -f "$build_prev_new" "$BUILD_FILE.prev"
+[ -n "$previous_build" ] && mv -fT "$build_prev_new" "$BUILD_FILE.prev"
 mv -f "$manifest_new" "$BOOT/fifi-update.manifest"
 rm -f "$signature_new" "$kernel_new" "$initramfs_new"
-printf '%s\n' "$build_id" > "$PENDING_BUILD_FILE"
+mv -fT "$pending_new" "$PENDING_BUILD_FILE"
 printf '%s\n' "$tag" > "$DATA_ROOT/os-release-tag"
 : > "$DATA_ROOT/post-update.pending"
 sync

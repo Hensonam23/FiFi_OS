@@ -2,6 +2,7 @@
 # fifi-confirm-boot — trust a pending slot after desktop readiness.
 set -eu
 
+. "${FIFI_UPDATE_STATE_LIB:-/usr/share/fifi/update-state.sh}"
 DATA_ROOT="${FIFI_DATA_ROOT:-/fifi-data}"
 slot="${FIFI_BOOT_SLOT:-}"
 fallback="${FIFI_BOOT_FALLBACK:-}"
@@ -17,17 +18,27 @@ if [ -z "$slot" ] || [ -z "$fallback" ]; then
 fi
 [ -n "$fallback" ] || fallback=0
 
+# Wait for any in-flight broker request before committing the running slot.
+fifi_lock_update wait
 FIFI_DATA_ROOT="$DATA_ROOT" fifi-boot-slots mark-success "$slot"
 
 if [ "$fallback" = 1 ]; then
     rm -f "$DATA_ROOT/os-build-id.pending"
 else
     if [ -s "$DATA_ROOT/os-build-id.pending" ]; then
-        confirmed_build="$(cat "$DATA_ROOT/os-build-id.pending")"
+        confirmed_build=$(cat "$DATA_ROOT/os-build-id.pending")
+        # The installed desktop cannot know the new USB image's build ID
+        # until it boots. Signed online updates already have the exact ID.
+        case "$confirmed_build" in
+            usb-*)
+                running_build=$(cat "${FIFI_ETC_ROOT:-/etc}/fifi-build-id" 2>/dev/null || true)
+                [ -z "$running_build" ] || confirmed_build=$running_build
+                ;;
+        esac
         old_build="$(cat "$DATA_ROOT/os-build-id" 2>/dev/null || true)"
         [ -n "$old_build" ] &&
-            printf '%s\n' "$old_build" > "$DATA_ROOT/os-build-id.prev"
-        printf '%s\n' "$confirmed_build" > "$DATA_ROOT/os-build-id"
+            fifi_write_build_id "$DATA_ROOT/os-build-id.prev" "$old_build"
+        fifi_write_build_id "$DATA_ROOT/os-build-id" "$confirmed_build"
         rm -f "$DATA_ROOT/os-build-id.pending"
     fi
 fi

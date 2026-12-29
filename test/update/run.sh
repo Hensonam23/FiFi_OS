@@ -132,6 +132,9 @@ export FIFI_TEST_USB_LOG="$TMP/usb-dispatch.log"
 export FIFI_TEST_USB_PRESENT_FILE="$TMP/usb-present"
 export FIFI_UPDATE_STAGING="$DATA/update/staging"
 export FIFI_ALLOW_UNPRIVILEGED_TEST=1
+export FIFI_UPDATE_LOCK="$TMP/update-lock"
+mkdir -m 0700 "$FIFI_UPDATE_LOCK"
+export FIFI_UPDATE_STATE_LIB="$ROOT/initramfs/root/usr/share/fifi/update-state.sh"
 export FIFI_BOOT_SLOTS="$ROOT/initramfs/root/bin/fifi-boot-slots"
 
 gcc -std=c11 -O2 -Wall -Wextra \
@@ -160,6 +163,18 @@ fi
 grep -Fq 'test channel has no published update yet' "$TMP/missing-release.out"
 unset FIFI_TEST_API_MISSING
 
+echo "[test-update] concurrent rollback is refused while updating"
+(
+    exec 9<"$FIFI_UPDATE_LOCK"
+    flock -n 9
+    if update rollback > "$TMP/busy" 2>&1; then
+        echo "concurrent rollback unexpectedly succeeded" >&2
+        exit 1
+    fi
+    grep -Fq 'already in progress' "$TMP/busy"
+    test ! -e "$DATA/boot/fifi-slot.cfg"
+)
+
 echo "[test-update] verified one-time bootstrap installation"
 "$ROOT/initramfs/root/bin/system-update" -y --channel test
 cmp "$FIXTURES/bzImage" "$DATA/boot/bzImage"
@@ -174,14 +189,40 @@ grep -Fxq 'set fifi_pending=1' "$DATA/boot/fifi-slot.cfg"
 test "$(readlink "$DATA/boot/bzImage")" = bzImage.B
 test -e "$DATA/post-update.pending"
 
+echo "[test-update] the desktop sees the staged build even offline"
+[[ "$(stat -c %a "$DATA/os-build-id.pending")" == 644 ]]
+[[ "$(stat -c %a "$DATA/os-build-id.prev")" == 644 ]]
+[[ "$(stat -c %a "$DATA/post-update.pending")" == 600 ]]
+FIFI_TEST_API_MISSING=1 system-update --check > "$TMP/awaiting"
+grep -Fq 'OS update build-002' "$TMP/awaiting"
+grep -Fq 'awaits reboot' "$TMP/awaiting"
+fifi version | grep -Fq 'update staged in inactive slot (build-002)'
+chmod 000 "$DATA/os-build-id.pending"
+FIFI_TEST_API_MISSING=1 system-update --check > "$TMP/legacy" 2>&1
+grep -Fq 'awaits reboot' "$TMP/legacy"
+! grep -Eq 'Permission denied|OS update available' "$TMP/legacy"
+if [[ ! -r "$DATA/os-build-id.pending" ]]; then
+    fifi version | grep -Fq 'update pending'
+fi
+chmod 644 "$DATA/os-build-id.pending"
+
 echo "[test-update] pending update cannot overwrite the known-good slot"
+if fifi-boot-slots install "$FIXTURES/bzImage" "$FIXTURES/initramfs.cpio.gz" retry; then
+    echo "a second installation overwrote the recovery slot" >&2
+    exit 1
+fi
+grep -Fxq old-kernel "$DATA/boot/bzImage.A"
 before_sha="$(sha256sum "$DATA/boot/bzImage" | awk '{print $1}')"
 update -y
 after_sha="$(sha256sum "$DATA/boot/bzImage" | awk '{print $1}')"
 [[ "$before_sha" == "$after_sha" ]]
 
 echo "[test-update] compositor-ready boot confirms the new slot"
-FIFI_BOOT_SLOT=B FIFI_BOOT_FALLBACK=0 fifi-confirm-boot
+chmod 600 "$DATA/os-build-id" "$DATA/os-build-id.prev"
+(umask 077; FIFI_BOOT_SLOT=B FIFI_BOOT_FALLBACK=0 fifi-confirm-boot)
+[[ "$(stat -c %a "$DATA/os-build-id")" == 644 ]]
+[[ "$(stat -c %a "$DATA/os-build-id.prev")" == 644 ]]
+fifi version | grep -Fq 'State:     confirmed'
 grep -Fxq build-002 "$DATA/os-build-id"
 grep -Fxq build-001 "$DATA/os-build-id.prev"
 test ! -e "$DATA/os-build-id.pending"
@@ -237,7 +278,10 @@ cmp "$FIXTURES/bzImage" "$DATA/boot/bzImage"
 write_manifest build-003 "$kernel_sha"
 
 echo "[test-update] rollback swaps complete boot pairs"
+chmod 600 "$DATA/os-build-id.prev"
 update rollback
+[[ "$(stat -c %a "$DATA/os-build-id")" == 644 ]]
+[[ "$(stat -c %a "$DATA/os-build-id.prev")" == 644 ]]
 grep -Fxq old-kernel "$DATA/boot/bzImage"
 gzip -t "$DATA/boot/initramfs.cpio.gz"
 grep -Fxq build-001 "$DATA/os-build-id"
@@ -248,6 +292,7 @@ grep -Fxq 'set fifi_pending=0' "$DATA/boot/fifi-slot.cfg"
 echo "[test-update] failed pending boot falls back without trusting its build"
 system-update -y --channel test
 grep -Fxq build-003 "$DATA/os-build-id.pending"
+failed_attempt=$(fifi-boot-slots attempt)
 FIFI_BOOT_SLOT=A FIFI_BOOT_FALLBACK=1 fifi-confirm-boot
 grep -Fxq build-001 "$DATA/os-build-id"
 test ! -e "$DATA/os-build-id.pending"
@@ -256,10 +301,20 @@ grep -Fxq 'set fifi_pending=0' "$DATA/boot/fifi-slot.cfg"
 
 echo "[test-update] rolling back before reboot preserves the running build ID"
 system-update -y --channel test
+[[ "$(fifi-boot-slots attempt)" != "$failed_attempt" ]]
 update rollback
 grep -Fxq build-001 "$DATA/os-build-id"
 test ! -e "$DATA/os-build-id.pending"
 grep -Fxq 'set fifi_active=A' "$DATA/boot/fifi-slot.cfg"
+
+echo "[test-update] confirm the USB image by its running build ID"
+fifi-boot-slots install "$FIXTURES/bzImage" "$FIXTURES/initramfs.cpio.gz" usb-test
+printf 'usb-test\n' > "$DATA/os-build-id.pending"
+printf 'build-from-usb\n' > "$ETC/fifi-build-id"
+FIFI_BOOT_SLOT=B FIFI_BOOT_FALLBACK=0 fifi-confirm-boot
+grep -Fxq build-from-usb "$DATA/os-build-id"
+grep -Fxq build-001 "$DATA/os-build-id.prev"
+test ! -e "$DATA/os-build-id.pending"
 
 echo "[test-update] installer GRUB records attempts and selects fallback slots"
 grep -Fq 'fifi-write-grub-config' "$ROOT/initramfs/root/bin/fifi-install.sh"

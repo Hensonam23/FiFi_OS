@@ -118,11 +118,19 @@ case "$command" in
         other_slot "$(state_value active)"
         ;;
     install)
-        [ "$#" = 4 ] || fail "usage: fifi-boot-slots install KERNEL INITRAMFS ATTEMPT"
+        [ "$#" = 4 ] || fail "usage: fifi-boot-slots install KERNEL INITRAMFS BUILD_ID"
         ensure_slots
+        [ "$(state_value pending)" != 1 ] ||
+            fail "confirm or roll back the pending boot before another installation"
         kernel="$2"
         initramfs="$3"
-        attempt="$4"
+        # GRUB remembers the last tried installation across reboots. A retry
+        # of the same release must get one fresh attempt after fallback.
+        case "$4" in ''|*[!A-Za-z0-9._-]*) fail "invalid build identifier" ;; esac
+        read -r installation < /proc/sys/kernel/random/uuid ||
+            fail "cannot allocate boot attempt identifier"
+        [ -n "$installation" ] || fail "empty boot attempt identifier"
+        attempt="$4-$installation"
         [ -s "$kernel" ] || fail "staged kernel is missing"
         [ -s "$initramfs" ] || fail "staged initramfs is missing"
         active="$(state_value active)"

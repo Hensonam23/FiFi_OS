@@ -45,11 +45,14 @@ case "$cmd" in
         [ -n "$slot" ] || slot="legacy/unknown"
         printf 'Boot slot: %s\n' "$slot"
         running_build="$(cat /etc/fifi-build-id 2>/dev/null || true)"
-        pending_build="$(cat /fifi-data/os-build-id.pending 2>/dev/null || true)"
+        pending_file="${FIFI_DATA_ROOT:-/fifi-data}/os-build-id.pending"
+        pending_build="$(cat "$pending_file" 2>/dev/null || true)"
         if [ -n "$pending_build" ] && [ "$pending_build" = "$running_build" ]; then
             printf 'State:     pending confirmation (%s)\n' "$pending_build"
         elif [ -n "$pending_build" ]; then
             printf 'State:     update staged in inactive slot (%s)\n' "$pending_build"
+        elif [ -s "$pending_file" ]; then
+            echo 'State:     update pending (build ID unavailable)'
         else
             echo 'State:     confirmed'
         fi

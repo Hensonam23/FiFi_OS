@@ -99,6 +99,17 @@ echo
 echo "== Operating system =="
 echo "Channel:   $channel"
 echo "Installed: $(cat "$ETC_ROOT/fifi-version" 2>/dev/null || echo unknown)"
+# Older brokers sometimes wrote a root-only marker. Its presence alone
+# means the previous slot must be kept intact, even when offline.
+if [ -s "$PENDING_BUILD_FILE" ]; then
+    pending_build=$(cat "$PENDING_BUILD_FILE" 2>/dev/null || true)
+    if [ -n "$pending_build" ]; then
+        echo "OS update $pending_build is installed in the inactive slot and awaits reboot."
+    else
+        echo "An OS update is installed in the inactive slot and awaits reboot."
+    fi
+    exit 0
+fi
 echo "Checking GitHub release metadata..."
 
 json=$(curl -sSL --fail-with-body --max-time 30 "$API" 2>/dev/null) || {
@@ -196,8 +207,10 @@ printf '%s\n' "$initramfs_sha" | grep -Eq '^[0-9a-fA-F]{64}$' || {
     exit 1
 }
 
-installed_build=""
-[ -s "$BUILD_FILE" ] && read -r installed_build < "$BUILD_FILE"
+installed_build=$(cat "$BUILD_FILE" 2>/dev/null || true)
+if [ -z "$installed_build" ]; then
+    installed_build=$(cat "$ETC_ROOT/fifi-build-id" 2>/dev/null || true)
+fi
 if [ -n "$os_version" ]; then
     echo "Available: $os_version ($build_id)"
 else
@@ -209,16 +222,6 @@ if [ "$installed_build" = "$build_id" ]; then
     rm -f "$manifest_new" "$manifest_sig_new"
     exit 0
 fi
-pending_build=""
-[ -s "$PENDING_BUILD_FILE" ] && read -r pending_build < "$PENDING_BUILD_FILE"
-if [ -n "$pending_build" ]; then
-    echo "OS update $pending_build is installed in the inactive slot and awaits reboot."
-    [ "$pending_build" = "$build_id" ] ||
-        echo "Confirm or roll back that pending boot before installing $build_id."
-    rm -f "$manifest_new" "$manifest_sig_new"
-    exit 0
-fi
-
 echo "OS update available: $installed_build -> $build_id"
 [ "$MODE" = check ] && {
     rm -f "$manifest_new" "$manifest_sig_new"

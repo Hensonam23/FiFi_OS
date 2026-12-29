@@ -48,6 +48,8 @@ mount -t sysfs    none /sys
 mount -t devtmpfs none /dev
 mount -t tmpfs    none /tmp
 mount -t tmpfs    none /run
+# Reserve the broker's lock before starting any desktop processes.
+mkdir -m 0700 /run/fifi-update
 
 mkdir -p /dev/pts /dev/shm
 mount -t devpts   none /dev/pts

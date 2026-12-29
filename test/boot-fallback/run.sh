@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise FiFi's A/B attempt state through real OVMF and GRUB across two boots.
+# Exercise FiFi's A/B attempt state through real OVMF and GRUB including a retry.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -97,12 +97,16 @@ chmod +x "$WORK/initramfs/init"
 (cd "$WORK/initramfs" && find . -print0 |
     cpio --null -o --format=newc 2>/dev/null | gzip -9) > "$INITRD"
 
-cat > "$WORK/fifi-slot.cfg" <<'EOF'
-set fifi_active=B
-set fifi_previous=A
-set fifi_pending=1
-set fifi_attempt=integration-test
-EOF
+# Generate the attempt record with the real installer, then reuse the same
+# release ID after fallback. The EFI environment persists across all boots.
+trial="$WORK/trial"
+mkdir -p "$trial/boot"
+cp "$TEST_KERNEL" "$trial/boot/bzImage"
+cp "$INITRD" "$trial/boot/initramfs.cpio.gz"
+slots() {
+    FIFI_DATA_ROOT="$trial" "$ROOT/initramfs/root/bin/fifi-boot-slots" "$@"
+}
+slots install "$TEST_KERNEL" "$INITRD" integration-test >/dev/null
 "$ROOT/initramfs/root/bin/fifi-write-grub-config" \
     "$GRUB_CFG" "$DATA_UUID"
 # The installed menu is graphical. This disposable probe needs a serial console
@@ -129,7 +133,7 @@ for slot in A B; do
     debugfs -w -R "write $TEST_KERNEL /boot/bzImage.$slot" "$DATA" >/dev/null 2>&1
     debugfs -w -R "write $INITRD /boot/initramfs.cpio.gz.$slot" "$DATA" >/dev/null 2>&1
 done
-debugfs -w -R "write $WORK/fifi-slot.cfg /boot/fifi-slot.cfg" "$DATA" >/dev/null 2>&1
+debugfs -w -R "write $trial/boot/fifi-slot.cfg /boot/fifi-slot.cfg" "$DATA" >/dev/null 2>&1
 for required_file in /boot/bzImage.A /boot/initramfs.cpio.gz.A \
                      /boot/bzImage.B /boot/initramfs.cpio.gz.B \
                      /boot/fifi-slot.cfg; do
@@ -186,4 +190,12 @@ grep -aFq 'FIFI_AB_TEST FALLBACK_PASS slot=A fallback=1' "$WORK/boot-2.log" || {
     exit 1
 }
 
-echo "[boot-fallback-test] PASS pending slot failed and GRUB selected slot A"
+echo "[boot-fallback-test] boot 3: retrying the same build must attempt slot B again"
+slots mark-success A
+slots install "$TEST_KERNEL" "$INITRD" integration-test >/dev/null
+debugfs -w -R 'rm /boot/fifi-slot.cfg' "$DATA" >/dev/null 2>&1
+debugfs -w -R "write $trial/boot/fifi-slot.cfg /boot/fifi-slot.cfg" "$DATA" >/dev/null 2>&1
+dd if="$DATA" of="$ESP" bs=1M seek=64 conv=notrunc status=none
+run_boot 3 'FIFI_AB_TEST BAD_SLOT slot=B'
+
+echo "[boot-fallback-test] PASS failed slot B, fallback to A, fresh retry on B"
