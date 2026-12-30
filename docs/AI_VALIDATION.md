@@ -10,6 +10,22 @@ Vulkan selects the NVIDIA device ahead of integrated graphics. Systems without
 usable hardware Vulkan retain a CPU path. The server binds only to loopback;
 readiness requires a successful HTTP response with status `ok`.
 
+## December 29 local assistant checks
+
+On the same laptop running V1.042, candidate clients ran as the desktop
+user against isolated test history. Closing and reopening the terminal
+agent recovered a test project name. The database and key were owner-only.
+Both clients retrieved numbered kernel documentation results through an
+approved search. Chat created and reopened a Markdown file, refused a duplicate
+save and preserved the original during a confirmed edit. The selected 14B
+model matched the catalog hash and answered the local validation prompt.
+
+The automated suite exercises interrupted SQLite writes, draft recovery,
+concurrent saves, altered records, long messages, search cancellation,
+command confirmation, Chat titlebar drawing and model rollback. Replacement
+tests use simulated model files. A physical power cut, an upstream replacement
+and post-update performance under gaming load remain untested.
+
 ## Short generation comparison
 
 All requests used context 4096, one slot, seed 1, temperature 0, 64 predicted

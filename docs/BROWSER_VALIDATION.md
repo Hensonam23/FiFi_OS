@@ -1,5 +1,19 @@
 # Browser playback validation
 
+## December 29 muted playback
+
+LibreWolf on the V1.042 laptop played a looping local 720p30 VP9 test clip in
+a separate profile. The player reported 10,796 frames in 360 seconds with
+zero drops or stalls at a 2560x1600 fullscreen size. The compositor logged
+display blanking at 300 seconds of idle time while playback continued.
+This isolates a display timeout from a decoder stall.
+
+The new compositor also checks sustained visible frame updates when a client
+omits an idle inhibitor. Automated coverage includes windowed and fullscreen
+activity, small surfaces, minimization and inactivity. Verify actual idle
+behavior after installing the update. Repeat the separate YouTube failure in
+the normal profile before calling online playback reliable.
+
 ## December 23-25 comparison and desktop fixes
 
 A normal Firefox 162.0.2 profile, with the signed uBlock Origin installed and

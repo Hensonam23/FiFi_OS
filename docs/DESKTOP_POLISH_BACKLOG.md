@@ -1,7 +1,26 @@
 # Desktop polish and hardware follow-up
 
-Updated December 28, 2026 for the V1.037 candidate. The Lenovo Legion
-test laptop runs at 2560x1600, 240 Hz. Installed-build verification is pending.
+Updated December 29, 2026 for V1.050. The Lenovo Legion test laptop runs
+at 2560x1600, 240 Hz. The comparison system is V1.042. New compositor behavior
+still needs an installed boot.
+
+## Reports to revisit
+
+- **Steam popup draws a black rectangle.** Capture the next occurrence with
+  its window type, dimensions and parent. Compare the Steam client, menus
+  and game overlay with the desktop and offload profiles.
+- **App Store appears to be missing apps.** The signed catalog and the
+  laptop's local catalog both contain 13 entries. Compare All, Installed,
+  category filtering, search and scroll reachability against those names.
+  Check catalog history for removed entries before adding verified sources.
+- **AI Chat titlebar overlaps the first row.** The new client reserves the
+  compositor title strip and redraws its header after scrolling messages.
+  A rendering test covers the header. Verify restored, maximized and narrow
+  windows plus long streamed replies in the installed desktop.
+- **Display blanks over muted video.** See [playback evidence](BROWSER_VALIDATION.md).
+  Check playback past five minutes, then pause and minimize separately. Confirm
+  the timeout resumes and a manual lock stays locked. Check animation-heavy
+  pages for unnecessary wake time.
 
 ## Fix first
 
