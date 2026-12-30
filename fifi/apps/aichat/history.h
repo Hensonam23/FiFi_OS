@@ -5,7 +5,9 @@ static time_t draft_time;
 static bool deleting;
 #define MEMORY_RESULT (20 * (2 * 65536 + 4) + 1)
 static char *memory_call(const char *op, const char *id, const char *arg, const char *text) {
-    const char *exe = getenv("FIFI_MEMORY");
+    bool web = !strcmp(op,"search");
+    const char *exe = getenv(web ? "FIFI_SEARCH" : "FIFI_MEMORY");
+    if (web && (!exe || !*exe)) exe = "/usr/bin/fifi-search";
     if (!exe || !*exe) exe = "/usr/bin/fifi-memory";
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair)) return NULL;
@@ -14,7 +16,8 @@ static char *memory_call(const char *op, const char *id, const char *arg, const 
         close(pair[0]);
         if (dup2(pair[1],0)<0 || dup2(pair[1],1)<0) _exit(1);
         close(pair[1]);
-        execl(exe, exe, op, id, arg, (char *)NULL);
+        if (web) execl(exe,exe,(char *)NULL);
+        else execl(exe, exe, op, id, arg, (char *)NULL);
         _exit(127);
     }
     close(pair[1]);
@@ -78,11 +81,18 @@ static void open_chat(const char *action, const char *id) {
     }
     free(number); free(data);
 }
+static char web_query[401], web_results[4096];
+static size_t web_remaining, web_received;
 static void checkpoint(bool complete) {
     if (!*turn_id || !g_reply_len) return;
     time_t now = time(NULL);
     if (!complete && draft_time && now - draft_time < 2) return;
-    char *result = memory_call(complete?"finish":"draft",turn_id,NULL,g_reply);
+    char *with_sources = NULL;
+    if (complete && *web_results && asprintf(&with_sources,"%s\n\n%s",g_reply,web_results)<0)
+        with_sources = NULL;
+    char *result = memory_call(complete?"finish":"draft",turn_id,NULL,
+                               with_sources ? with_sources : g_reply);
+    free(with_sources);
     if (!result) history_error();
     free(result);
     draft_time = now;
@@ -99,7 +109,8 @@ static bool history_command(const char *line) {
         return true;
     }
     if (!strcmp(line,"/help"))
-        msgs_add(ROLE_NOTE,"/new starts a saved chat. /private starts a temporary one.\n"
+        msgs_add(ROLE_NOTE,"/search QUERY looks up a topic after approval. Include site:example.org to limit results.\n"
+                 "/new starts a saved chat. /private starts a temporary one.\n"
                  "/chats lists conversations. /resume ID opens one. /delete removes this one.\n"
                  "/history 20 shows the previous 20 turns. /chats 20 lists older conversations.");
     else if (!strcmp(line,"/new") || !strcmp(line,"/reset")) open_chat("new",NULL);

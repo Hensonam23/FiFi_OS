@@ -72,6 +72,16 @@ int main(int argc, char **argv) {
         assert(fread(request, 1, sizeof request - 1, fp) > 0);
         fclose(fp);
         assert(strstr(request, "before/after Enter") && strstr(request, "\"temperature\":0}"));
+        strcpy(g_input,"/search no network");
+        g_input_len = strlen(g_input); submit_input();
+        assert(!g_thinking && !*web_query && strstr(g_msgs[g_nmsgs-1].text,"DuckDuckGo"));
+        strcpy(g_input,"n"); g_input_len=1; submit_input();
+        assert(!g_thinking && !*web_query && !*web_results);
+        strcpy(web_query,"test");
+        const char refs[]="sources: 7\n[1] abc\n";
+        for (size_t i=0;i<sizeof refs-1;i++) ai_append(refs+i,1);
+        assert(!strcmp(web_results,"[1] abc") && !web_remaining);
+        web_query[0]=web_results[0]=0;
         const char stream[] =
             "data: {\"delta\":{\"role\":\"assistant\",\"content\":null}}\n\n"
             "data: {\"delta\":{\"content\":\"Hello\"}}\n\n"

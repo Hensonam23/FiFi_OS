@@ -88,6 +88,10 @@ echo '[ai-test] GPU selection, readiness, active requests, Play policy and PID r
 
 gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/fifi/platform/linux/fifi-memory.c" \
     -lsqlite3 -lcrypto -lz -o "$TMP/memory"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -I/usr/include/libxml2 \
+    "$ROOT/test/ai/search.c" -lcurl -lxml2 -o "$TMP/search"
+"$TMP/search" > "$TMP/results"
+printf '[1] Getting & started\nhttps://docs.example/index\nStep one\n' | cmp - "$TMP/results"
 python3 "$ROOT/test/ai/history.py" "$TMP/memory"
 export FIFI_TEST_MEMORY="$TMP/memory"
 bash "$ROOT/test/ai/agent-support.sh"
