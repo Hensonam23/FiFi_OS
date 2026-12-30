@@ -55,6 +55,14 @@ int main(void) {
     uint32_t xrgb = 0x0000ff00;
     gpu_draw_pixels(3, 1, &xrgb, 1, 1, 7, 7, true);
     assert(gpu_read_rgba(rgba)); pixel(rgba, 7, 7, 0, 255, 0);
+    /* Clip an opaque X root to one pixel, then draw un-clipped again. */
+    gpu_clip(3, 1, 1, 1);
+    gpu_draw_pixels(1, 5, window, 2, 2, 3, 1, true);
+    gpu_unclip();
+    assert(gpu_read_rgba(rgba));
+    pixel(rgba, 3, 1, 0, 255, 0);
+    pixel(rgba, 4, 1, 32, 32, 32);
+    pixel(rgba, 3, 2, 32, 32, 32);
     /* Reuse a surface pointer at a new size, and churn beyond cache capacity. */
     for (uintptr_t key = 1; key < 140; key++)
         gpu_draw_pixels(key, 3, &xrgb, 1, 1, 6, 6, true);

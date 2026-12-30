@@ -29,7 +29,7 @@
  X(glDeleteShader) X(glUseProgram) X(glGetUniformLocation) X(glUniform1i) \
  X(glGenTextures) X(glDeleteTextures) X(glBindTexture) X(glTexParameteri) \
  X(glTexImage2D) X(glTexSubImage2D) X(glViewport) X(glClearColor) X(glClear) \
- X(glEnable) X(glDisable) X(glBlendFunc) X(glVertexAttribPointer) \
+ X(glEnable) X(glDisable) X(glScissor) X(glBlendFunc) X(glVertexAttribPointer) \
  X(glEnableVertexAttribArray) X(glDrawArrays) X(glReadPixels)
 #define DECLARE(fn) static __typeof__(&fn) p_##fn;
 EGL_FUNCS(DECLARE)
@@ -280,6 +280,16 @@ void gpu_draw_patched(uintptr_t key, uint64_t serial, const uint32_t *pixels,
     }
     t->used = frame;
     draw(t->texture, x, y, width, height, 1, 0, 1, opaque);
+}
+
+void gpu_clip(int x, int y, int width, int height) {
+    if (!active) return;
+    p_glEnable(GL_SCISSOR_TEST);
+    p_glScissor(x, screen_h - y - height, width, height);
+}
+
+void gpu_unclip(void) {
+    if (active) p_glDisable(GL_SCISSOR_TEST);
 }
 
 void gpu_draw_layer(const uint32_t *pixels, int pitch32, int y0, int y1) {

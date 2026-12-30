@@ -12,6 +12,9 @@ common=(-std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE
 
 gcc "${common[@]}" "$ROOT/test/presentation/desktop_version.c" -o "$TMP/version"
 "$TMP/version" "$TMP/fifi-version"
+gcc "${common[@]}" -ffunction-sections -fdata-sections "$ROOT/test/presentation/xwm.c" \
+    -Wl,--gc-sections -o "$TMP/xwm"
+"$TMP/xwm"
 # Compile the presentation path independently so raw KMS ABI changes and the
 # shared console handoff cannot silently break behind the full image build.
 # shellcheck disable=SC2086

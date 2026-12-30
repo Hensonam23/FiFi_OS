@@ -47,7 +47,13 @@ void mouse_get_state(int32_t *x, int32_t *y, bool *l, bool *r) {
 void drm_cursor_move(int32_t x, int32_t y) { (void)x; (void)y; }
 void drm_cursor_set_visible(bool v) { (void)v; }
 static int x_window_count;
-int xwm_x_window_count(void) { return x_window_count; }
+static xwm_rect_t xrect = {0, 0, 1920, 1080};
+int xwm_visible_rects(xwm_rect_t *r) {
+    if (r) *r = xrect;
+    return x_window_count;
+}
+void gpu_clip(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+void gpu_unclip(void) {}
 void xwm_close_main(void) { assert(!"native close must not kill an X client"); }
 void xwm_close(uint32_t w) { (void)w; assert(!"not an X11 window"); }
 void xwm_configure(uint32_t w, int32_t x, int32_t y, int32_t a, int32_t b) {
@@ -412,6 +418,13 @@ int main(void) {
     assert(g_focus_ci == 2 && g_focus_sid == own->surface_id);
     x_window_count = 1;
     assert(wl_surface_hit(xroot, 1300, 400) && wayland_covers(0, 0));
+    xrect = (xwm_rect_t){1200, 360, 120, 60};
+    assert(wl_surface_hit(xroot, 1300, 400) && wayland_covers(1300, 400));
+    assert(!wl_surface_hit(xroot, 1320, 400) && !wayland_covers(0, 0));
+    assert(wayland_scene_changed());
+    assert(!wayland_scene_changed());
+    xrect.x += 5;
+    assert(wayland_scene_changed());
     x_window_count = 0;
     puts("[window-controls-test] invisible XWayland roots cannot steal native browser input");
     puts("[window-controls-test] idle inhibitors follow surface visibility and safe lifetimes");

@@ -499,7 +499,7 @@ static inline bool wl_is_toplevel_role(const wl_surface_t *s) {
  * only be shown while an X app is actually running in it — otherwise its empty
  * black root would sit on the desktop. */
 static inline bool xwl_root_empty(const wl_surface_t *s) {
-    return s && s->is_xwl_root && xwm_x_window_count() == 0;
+    return s && s->is_xwl_root && xwm_visible_rects(NULL) == 0;
 }
 
 /* ── Client ───────────────────────────────────────────────────────────────── */
@@ -2770,6 +2770,16 @@ static wl_surface_t *surface_input_target(int ci, wl_surface_t *s, uint32_t in_i
     return s;
 }
 
+static bool xwl_root_hit(int x, int y) {
+    xwm_rect_t rects[XWM_MAX_WINS];
+    int n = xwm_visible_rects(rects);
+    for (int i = 0; i < n; ++i) {
+        xwm_rect_t r = rects[i];
+        if (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h) return true;
+    }
+    return false;
+}
+
 static bool wl_surface_hit(wl_surface_t *s, int32_t mx, int32_t my) {
     if (!s || !s->mapped || s->minimized || g_wl_minimized || !s->own_pix) return false;
     if (xwl_root_empty(s)) return false;
@@ -2782,6 +2792,7 @@ static bool wl_surface_hit(wl_surface_t *s, int32_t mx, int32_t my) {
      * client (e.g. Electron) may configure huge but commit a small window. */
     int32_t lx = mx - ox, ly = my - oy;
     if (lx < 0 || ly < 0 || lx >= s->own_w || ly >= s->own_h) return false;
+    if (s->is_xwl_root) return xwl_root_hit(lx, ly);
     /* X11 (XWayland) surfaces are opaque everywhere (no meaningful alpha), so the
      * whole committed area owns the pointer. */
     if (s->force_opaque) return true;
@@ -3725,6 +3736,15 @@ bool wayland_scene_changed(void) {
                 SCENE_VALUE(s->maximized); SCENE_VALUE(s->fullscreen);
                 SCENE_VALUE(s->is_popup); SCENE_VALUE(s->is_subsurface);
                 SCENE_VALUE(s->force_opaque);
+                if (s->is_xwl_root) {
+                    xwm_rect_t rects[XWM_MAX_WINS];
+                    int n = xwm_visible_rects(rects);
+                    SCENE_VALUE(n);
+                    for (int i = 0; i < n; ++i) {
+                        SCENE_VALUE(rects[i].x); SCENE_VALUE(rects[i].y);
+                        SCENE_VALUE(rects[i].w); SCENE_VALUE(rects[i].h);
+                    }
+                }
                 for (size_t j = 0; j < sizeof s->title && s->title[j]; j++)
                     SCENE_VALUE((unsigned char)s->title[j]);
                 for (size_t j = 0; j < sizeof s->app_id && s->app_id[j]; j++)
@@ -4105,6 +4125,7 @@ bool wayland_covers(int32_t x, int32_t y) {
             if (x >= ox && x < ox + s->own_w && y >= oy - top_ext && y < oy + s->own_h) {
                 if (y < oy) return true;          /* the SSD titlebar strip is opaque */
                 int32_t lx = x - ox, ly = y - oy; /* else require an opaque pixel */
+                if (s->is_xwl_root && !xwl_root_hit(lx, ly)) continue;
                 if (s->force_opaque || (s->own_pix &&
                     (s->own_pix[(int64_t)ly * (int64_t)s->own_w + lx] >> 24) != 0))
                     return true;
@@ -4409,7 +4430,33 @@ static void blit_one_surface(int ci, wl_surface_t *s) {
                                          uint64_t w, uint64_t h);
     extern void console_paste_rect(const uint32_t *src, uint64_t dx, uint64_t dy,
                                    uint64_t w, uint64_t h);
-    if (gpu_active()) {
+    if (s->is_xwl_root) {
+        /* XWayland has already composited all overlapping windows. Use
+         * the same visible region for pixels and for pointer routing. */
+        xwm_rect_t rects[XWM_MAX_WINS];
+        int n = xwm_visible_rects(rects);
+        bool fast = gpu_active();
+        if (fast) console_gpu_flush_layer();
+        for (int i = 0; i < n; ++i) {
+            xwm_rect_t r = rects[i];
+            if (r.x + r.w > s->own_w) r.w = s->own_w - r.x;
+            if (r.y + r.h > s->own_h) r.h = s->own_h - r.y;
+            if (r.w <= 0 || r.h <= 0) continue;
+            if (fast) {
+                gpu_clip(bx + r.x, by + r.y, r.w, r.h);
+                gpu_draw_patched((uintptr_t)s, s->content_serial, s->own_pix,
+                                 s->own_w, s->own_h, bx, by, true, s->patch);
+                gpu_unclip();
+            } else if (r.w == s->own_w) {
+                console_paste_rect(s->own_pix + (size_t)r.y * s->own_w,
+                                   bx, by + r.y, r.w, r.h);
+            } else {
+                for (int row = r.y; row < r.y + r.h; row++)
+                    console_paste_rect(s->own_pix + (size_t)row * s->own_w + r.x,
+                                       bx + r.x, by + row, r.w, 1);
+            }
+        }
+    } else if (gpu_active()) {
         console_gpu_flush_layer();
         gpu_draw_patched((uintptr_t)s, s->content_serial, s->own_pix,
                          s->own_w, s->own_h, bx, by, s->force_opaque, s->patch);

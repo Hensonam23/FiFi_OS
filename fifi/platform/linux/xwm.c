@@ -38,7 +38,7 @@ enum { X_ChangeWindowAttributes = 2, X_GetWindowAttributes = 3,
        X_MapWindow = 8, X_ConfigureWindow = 12, X_GetGeometry = 14,
        X_QueryTree = 15, X_InternAtom = 16, X_ChangeProperty = 18,
        X_GetProperty = 20, X_SendEvent = 25, X_GrabServer = 36,
-       X_UngrabServer = 37, X_SetInputFocus = 42, X_KillClient = 113 };
+       X_UngrabServer = 37, X_SetInputFocus = 42 };
 
 enum { XE_Error = 0, XE_Reply = 1, XE_CreateNotify = 16, XE_DestroyNotify = 17,
        XE_UnmapNotify = 18, XE_MapNotify = 19, XE_MapRequest = 20,
@@ -54,10 +54,10 @@ enum { XE_Error = 0, XE_Reply = 1, XE_CreateNotify = 16, XE_DestroyNotify = 17,
 #define CFG_Y 0x02u
 #define CFG_W 0x04u
 #define CFG_H 0x08u
+#define CFG_SIBLING 0x20u
 #define CFG_STACK 0x40u
 
 /* ── Managed-window table ─────────────────────────────────────────────────── */
-#define XWM_MAX_WINS 64
 typedef struct {
     uint32_t window;         /* X window id (0 = free slot) */
     int32_t  x, y, w, h;
@@ -84,6 +84,9 @@ typedef struct {
     /* async GetProperty round-trips: seq -> (window, which property) */
     struct { uint32_t seq, window, atom; } prop_pend[XWM_MAX_WINS];
     int      n_prop_pend;
+    uint8_t  outgoing[65536];
+    size_t   queued;
+    bool     failed;
     /* incoming byte accumulator */
     uint8_t  rbuf[16384];
     int      rused;
@@ -100,18 +103,39 @@ static inline uint32_t get32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
 }
 
-/* Blocking write of the whole buffer (requests are small; the X socket rarely
- * blocks for a WM). Returns false on a hard error. */
+/* During setup we wait for synchronous replies. Once running, never
+ * wait for the X server with the desktop lock held. Keep request order
+ * across short writes and drain the queue from the next poll. */
 static bool x_write(const void *buf, size_t len) {
     const uint8_t *p = buf;
-    while (len) {
-        ssize_t n = write(X.fd, p, len);
+    if (X.failed) return false;
+    while (!X.queued && len) {
+        ssize_t n = send(X.fd, p, len, MSG_NOSIGNAL | (X.up ? MSG_DONTWAIT : 0));
         if (n > 0) { p += n; len -= (size_t)n; continue; }
-        if (n < 0 && (errno == EINTR)) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (X.up && n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        X.failed = true;
         return false;
     }
+    if (!len) return true;
+    if (len > sizeof X.outgoing - X.queued) {
+        X.failed = true; /* continuing would desynchronize X request sequences */
+        return false;
+    }
+    memcpy(X.outgoing + X.queued, p, len);
+    X.queued += len;
     return true;
+}
+
+static void x_flush_pending(void) {
+    if (!X.queued || X.failed) return;
+    ssize_t n = send(X.fd, X.outgoing, X.queued, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (n > 0) {
+        X.queued -= (size_t)n;
+        memmove(X.outgoing, X.outgoing + n, X.queued);
+    } else if (n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+        X.failed = true;
+    }
 }
 
 /* Every request bumps the server's sequence counter. */
@@ -135,24 +159,30 @@ static void x_map_window(uint32_t window) {
     x_bump_seq(); x_write(r, sizeof r);
 }
 
-/* ConfigureWindow with x/y/w/h + raise-to-top. w/h<=0 are omitted. */
-static void x_configure(uint32_t window, int32_t x, int32_t y, int32_t w, int32_t h, bool raise) {
-    uint8_t r[8 + 5 * 4];
-    uint32_t mask = CFG_X | CFG_Y;
-    int vi = 0; uint8_t vals[5 * 4];
-    put32(vals + vi, (uint32_t)x); vi += 4;
-    put32(vals + vi, (uint32_t)y); vi += 4;
-    if (w > 0) { mask |= CFG_W; put32(vals + vi, (uint32_t)w); vi += 4; }
-    if (h > 0) { mask |= CFG_H; put32(vals + vi, (uint32_t)h); vi += 4; }
-    if (raise) { mask |= CFG_STACK; put32(vals + vi, 0 /*Above*/); vi += 4; }
-    int nval = vi / 4;
-    r[0] = X_ConfigureWindow; r[1] = 0;
-    put16(r + 2, (uint16_t)(3 + nval));
+/* X11 packs only the values selected by the mask, in bit order. A
+ * stack-only request must leave a popup's position completely unchanged. */
+static void x_configure_mask(uint32_t window, uint16_t mask, int32_t x, int32_t y,
+                             int32_t w, int32_t h, uint32_t sibling, uint8_t stack) {
+    uint8_t r[12 + 6 * 4] = { X_ConfigureWindow };
+    mask &= CFG_X | CFG_Y | CFG_W | CFG_H | CFG_SIBLING | CFG_STACK;
+    if (!(mask & CFG_STACK) || !sibling) mask &= ~CFG_SIBLING;
+    if (!mask) return;
+    int len = 12;
+    if (mask & CFG_X)       { put32(r + len, (uint32_t)x); len += 4; }
+    if (mask & CFG_Y)       { put32(r + len, (uint32_t)y); len += 4; }
+    if (mask & CFG_W)       { put32(r + len, (uint32_t)w); len += 4; }
+    if (mask & CFG_H)       { put32(r + len, (uint32_t)h); len += 4; }
+    if (mask & CFG_SIBLING) { put32(r + len, sibling); len += 4; }
+    if (mask & CFG_STACK)   { put32(r + len, stack); len += 4; }
+    put16(r + 2, (uint16_t)(len / 4));
     put32(r + 4, window);
-    put16(r + 8, (uint16_t)mask);
-    put16(r + 10, 0);
-    memcpy(r + 12, vals, (size_t)vi);
-    x_bump_seq(); x_write(r, (size_t)(12 + vi));
+    put16(r + 8, mask);
+    x_bump_seq(); x_write(r, (size_t)len);
+}
+
+static void x_configure(uint32_t window, int32_t x, int32_t y, int32_t w, int32_t h) {
+    uint16_t mask = CFG_X | CFG_Y | (w > 0 ? CFG_W : 0) | (h > 0 ? CFG_H : 0);
+    x_configure_mask(window, mask, x, y, w, h, 0, 0);
 }
 
 static void x_set_input_focus(uint32_t window) {
@@ -242,17 +272,6 @@ static void x_send_configure_notify(uint32_t window, int32_t x, int32_t y,
     put16(e + 22, (uint16_t)h);
     put16(e + 24, 0);                  /* border-width */
     e[26] = 0;                         /* override-redirect */
-    x_bump_seq(); x_write(r, sizeof r);
-}
-
-/* Forceful close: terminate the X client owning `resource`. Used as the app-close
- * fallback when a client ignores WM_DELETE_WINDOW (LibreOffice's minimal "gen" VCL
- * does not act on the polite delete). The app is closed cleanly enough that
- * LibreOffice offers document recovery on the next launch. */
-static void x_kill_client(uint32_t resource) {
-    uint8_t r[8];
-    r[0] = X_KillClient; r[1] = 0; put16(r + 2, 2);
-    put32(r + 4, resource);
     x_bump_seq(); x_write(r, sizeof r);
 }
 
@@ -548,7 +567,7 @@ static void ev_map_request(const uint8_t *e) {
     if (big) {
         w->x = 0; w->y = 0; w->w = s_screen_w; w->h = s_screen_h;
         w->maximized = true;   /* keep it filled even if it later asks to shrink */
-        x_configure(window, 0, 0, s_screen_w, s_screen_h, false);
+        x_configure(window, 0, 0, s_screen_w, s_screen_h);
     }
     x_map_window(window);       /* honor the map (we are the redirect target) */
     /* Complete the ICCCM handshake so the client finalizes layout + paints:
@@ -591,7 +610,7 @@ static void ev_map_notify(const uint8_t *e) {
      * keyboard, so keys like Escape never reach it. Raise + focus big
      * override-redirect windows so fullscreen games get the keyboard. */
     if (override && w->w >= s_screen_w * 2 / 5 && w->h >= s_screen_h * 2 / 5) {
-        x_configure(window, 0, 0, 0, 0, true);   /* raise above other X windows */
+        x_configure_mask(window, CFG_STACK, 0, 0, 0, 0, 0, 0);   /* raise above other X windows */
         x_set_input_focus(window);
     }
 }
@@ -638,15 +657,24 @@ static void ev_configure_request(const uint8_t *e) {
                      xw->w >= s_screen_w * 2 / 5 && xw->h >= s_screen_h * 2 / 5;
     if (keep_full) {
         xw->x = 0; xw->y = 0; xw->w = s_screen_w; xw->h = s_screen_h;
-        x_configure(window, 0, 0, s_screen_w, s_screen_h, false);
+        x_configure_mask(window, mask | CFG_X | CFG_Y | CFG_W | CFG_H,
+                         0, 0, s_screen_w, s_screen_h, get32(e + 12), e[1]);
         x_send_configure_notify(window, 0, 0, s_screen_w, s_screen_h);
     } else {
-        /* Honor the requested geometry so the client is not left unconfigured. */
-        x_configure(window, xw ? xw->x : x, xw ? xw->y : y,
-                    (mask & CFG_W) ? w : 0, (mask & CFG_H) ? h : 0, false);
+        x_configure_mask(window, mask, x, y, w, h, get32(e + 12), e[1]);
     }
     if (xw && xw->adopted)
         wayland_x11_geometry(window, xw->x, xw->y, xw->w, xw->h);
+}
+
+static void ev_configure_notify(const uint8_t *e) {
+    /* Override-redirect windows can move without asking the WM. */
+    xwin_t *w = xwin_find(get32(e + 8));
+    if (!w || (e[0] & 0x80)) return;
+    w->x = (int16_t)get16(e + 16);
+    w->y = (int16_t)get16(e + 18);
+    w->w = get16(e + 20);
+    w->h = get16(e + 22);
 }
 
 static void ev_client_message(const uint8_t *e) {
@@ -738,10 +766,11 @@ static int x_process_one(void) {
         case XE_MapNotify:         ev_map_notify(X.rbuf); break;
         case XE_UnmapNotify:       ev_unmap(X.rbuf); break;
         case XE_DestroyNotify:     ev_destroy(X.rbuf); break;
+        case XE_ConfigureNotify:   ev_configure_notify(X.rbuf); break;
         case XE_ConfigureRequest:  ev_configure_request(X.rbuf); break;
         case XE_ClientMessage:     ev_client_message(X.rbuf); break;
         case XE_PropertyNotify:    ev_property(X.rbuf); break;
-        default: break;            /* ReparentNotify/ConfigureNotify: no-op */
+        default: break;            /* unhandled event */
     }
     return 32;
 }
@@ -758,17 +787,38 @@ int  xwm_fd(void)     { return X.up ? X.fd : -1; }
  * window made the game render normally while FiFi hid the entire XWayland
  * surface behind the desktop. Count large override-redirect windows as real
  * app content while continuing to ignore small popups. */
-int xwm_x_window_count(void) {
+static bool xwin_visible(const xwin_t *w) {
+    return w->window && w->mapped && w->w >= 8 && w->h >= 8 &&
+           w->x < s_screen_w && w->y < s_screen_h &&
+           w->x + w->w > 0 && w->y + w->h > 0;
+}
+
+/* Rootful XWayland presents a single opaque image. Clip it to actual X
+ * windows, including menus, without painting the gaps between dialogs.
+ * A normal full-size application needs just one draw, even with menus. */
+int xwm_visible_rects(xwm_rect_t *rects) {
     if (!X.up) return 0;
+    bool app = false;
     int n = 0;
     for (int i = 0; i < XWM_MAX_WINS; i++) {
-        xwin_t *w = &X.wins[i];
-        if (!w->window || !w->mapped) continue;
+        const xwin_t *w = &X.wins[i];
+        if (!xwin_visible(w)) continue;
         if (!w->override_redirect ||
             (w->w >= s_screen_w * 2 / 5 && w->h >= s_screen_h * 2 / 5))
-            n++;
+            app = true;
+        int x = w->x < 0 ? 0 : w->x;
+        int y = w->y < 0 ? 0 : w->y;
+        int right = w->x + w->w, bottom = w->y + w->h;
+        if (right > s_screen_w) right = s_screen_w;
+        if (bottom > s_screen_h) bottom = s_screen_h;
+        if (!x && !y && right == s_screen_w && bottom == s_screen_h) {
+            if (rects) rects[0] = (xwm_rect_t){0, 0, right, bottom};
+            return 1;
+        }
+        if (rects) rects[n] = (xwm_rect_t){x, y, right - x, bottom - y};
+        n++;
     }
-    return n;
+    return app ? n : 0;
 }
 
 bool xwm_init(void) {
@@ -828,7 +878,10 @@ bool xwm_init(void) {
 
 void xwm_poll(void) {
     if (!X.up) return;
-    for (;;) {
+    x_flush_pending();
+    if (X.failed) { xwm_shutdown(); return; }
+    /* Bound work per desktop tick even when X clients flood the socket. */
+    for (int batch = 0; batch < 4 && !X.failed; batch++) {
         if (X.rused >= (int)sizeof(X.rbuf)) { X.rused = 0; break; } /* overflow guard */
         ssize_t n = read(X.fd, X.rbuf + X.rused, sizeof(X.rbuf) - (size_t)X.rused);
         if (n > 0) {
@@ -879,7 +932,7 @@ void xwm_configure(uint32_t xwindow, int32_t x, int32_t y, int32_t w, int32_t h)
     if (!X.up) return;
     xwin_t *win = xwin_find(xwindow);
     if (win) { win->x = x; win->y = y; if (w > 0) win->w = w; if (h > 0) win->h = h; }
-    x_configure(xwindow, x, y, w, h, false);
+    x_configure(xwindow, x, y, w, h);
 }
 
 void xwm_set_focus(uint32_t xwindow) {
@@ -894,7 +947,7 @@ void xwm_close(uint32_t xwindow) {
 
 void xwm_activate(uint32_t xwindow) {
     if (!X.up) return;
-    x_configure(xwindow, 0, 0, 0, 0, true);     /* raise only */
+    x_configure_mask(xwindow, CFG_STACK, 0, 0, 0, 0, 0, 0);     /* raise only */
     x_set_input_focus(xwindow);
 }
 
@@ -907,13 +960,13 @@ uint32_t xwm_main_window(void) {
      * else the LARGEST mapped, non-override window — LibreOffice maps small helper
      * windows too, and WM_DELETE to one of those does nothing. */
     for (int i = 0; i < XWM_MAX_WINS; i++)
-        if (X.wins[i].window && X.wins[i].mapped &&
+        if (xwin_visible(&X.wins[i]) &&
             !X.wins[i].override_redirect && X.wins[i].maximized)
             return X.wins[i].window;
     uint32_t best = 0; long best_area = 0;
     for (int i = 0; i < XWM_MAX_WINS; i++) {
         xwin_t *w = &X.wins[i];
-        if (!w->window || !w->mapped || w->override_redirect) continue;
+        if (!xwin_visible(w) || w->override_redirect) continue;
         long a = (long)w->w * (long)w->h;
         if (a > best_area) { best_area = a; best = w->window; }
     }
@@ -921,16 +974,7 @@ uint32_t xwm_main_window(void) {
 }
 
 void xwm_close_main(void) {
-    /* Ask every managed top-level to close politely first (WM_DELETE_WINDOW), so a
-     * well-behaved app can run its own "save changes?" flow. Then forcefully kill
-     * the client owning the main window, because LibreOffice's "gen" VCL ignores
-     * WM_DELETE and would otherwise stay open. Killing the client tears down all
-     * of the app's windows; LibreOffice offers document recovery next launch. */
+    /* Do not bypass an editor's save prompt or close unrelated windows. */
     uint32_t main_win = xwm_main_window();
-    for (int i = 0; i < XWM_MAX_WINS; i++) {
-        xwin_t *w = &X.wins[i];
-        if (!w->window || !w->mapped || w->override_redirect) continue;
-        x_send_delete(w->window);
-    }
-    if (main_win) x_kill_client(main_win);
+    if (main_win) x_send_delete(main_win);
 }
