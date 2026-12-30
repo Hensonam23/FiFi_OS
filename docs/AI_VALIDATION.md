@@ -10,6 +10,21 @@ Vulkan selects the NVIDIA device ahead of integrated graphics. Systems without
 usable hardware Vulkan retain a CPU path. The server binds only to loopback;
 readiness requires a successful HTTP response with status `ok`.
 
+## December 30 installed desktop checks
+
+On V1.059, the terminal agent answered a short project-name prompt in
+18 seconds including startup. The second session recovered the name in
+two seconds with the local server warm. Both used the installed Qwen2.5
+14B model and temporary history. AI Chat opened that conversation with
+`/resume 1`, answered from its context, and displayed all three exchanges
+after reopening. These are individual trials, not average response times.
+
+The V1.058 fix keeps the private directory locked until the SQLite
+connection closes, including journal creation and removal. A test checks
+the lock at transaction boundaries. Ten stress runs of 200 complete
+turns with 16 workers each passed. The test still rejects non-private
+journal files and covers recovery from an interrupted write.
+
 ## December 29 local assistant checks
 
 On the same laptop running V1.042, candidate clients ran as the desktop

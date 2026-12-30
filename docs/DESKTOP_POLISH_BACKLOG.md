@@ -11,7 +11,8 @@ on the upgraded laptop. The system reported 17 passing health checks.
 - **Steam popup.** The V1.050 startup dialog painted correctly over a
   black desktop-sized X root. The client and Steam menu then rendered.
   V1.054 clips the root to visible windows and honors stacking requests.
-  Check the same startup path, separate popups, game overlays and offload.
+  V1.059 displayed the Steam splash over the wallpaper, then rendered the
+  store and client menu. Check the separate updater, overlay and offload.
 - **Store coverage.** V1.052 expands the signed list from 13 to 124 apps.
   The former live community index had wider coverage without the current
   download checks. Release metadata resolved for the 123 GitHub entries
@@ -28,9 +29,12 @@ on the upgraded laptop. The system reported 17 passing health checks.
   windows with a temporary profile. Check narrow windows and long replies.
 - **Office window buttons.** A trace on V1.057 showed Writer maximizing
   before it requested its titlebar. V1.059 recalculates the work area on
-  late decoration requests. Retest the order with additional GTK apps.
+  late decoration requests. On the laptop, Writer restored, maximized,
+  minimized, reopened from the dock and prompted before closing a test
+  document. V1.060 maps module IDs to LibreOffice. V1.061 positions
+  dialogs over their parent. Retest with additional GTK apps.
 - **Display blanks over muted video.** See [playback evidence](BROWSER_VALIDATION.md).
-  Check playback past five minutes, then pause and minimize separately. Confirm
+  V1.057 passed six minutes fullscreen. Pause and minimize separately. Confirm
   the timeout resumes and a manual lock stays locked. Check animation-heavy
   pages for unnecessary wake time.
 

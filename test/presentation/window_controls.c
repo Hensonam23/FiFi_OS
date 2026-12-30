@@ -148,6 +148,54 @@ static void buffer_damage_test(void) {
     puts("[wayland] packed popup offsets, stride, merged damage and full fallback PASS");
 }
 
+/* Split a real wl_shm.create_pool in two. The other client completes
+ * its request first, with the same object numbers and different pixels. */
+static void send_pool_part(int socket, unsigned char marker, int bytes) {
+    int fd = memfd_create("pool-test", MFD_CLOEXEC);
+    assert(fd >= 0 && !ftruncate(fd,4096) && write(fd,&marker,1) == 1);
+    uint32_t msg[] = { 9, 16u << 16 | WL_SHM_CREATE_POOL, 10, 4096 };
+    struct iovec v = { msg, (size_t)bytes };
+    union { struct cmsghdr hdr; char data[CMSG_SPACE(sizeof(int))]; } control = {0};
+    struct msghdr h = { .msg_iov=&v, .msg_iovlen=1,
+        .msg_control=control.data, .msg_controllen=sizeof control.data };
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&h);
+    cm->cmsg_level=SOL_SOCKET; cm->cmsg_type=SCM_RIGHTS; cm->cmsg_len=CMSG_LEN(sizeof fd);
+    memcpy(CMSG_DATA(cm), &fd, sizeof fd);
+    assert(sendmsg(socket, &h, 0) == bytes);
+    close(fd);
+}
+
+static void descriptor_test(void) {
+    int a[2], b[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, a));
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, b));
+    wl_client_t *x = &g_wl_clients[6], *y = &g_wl_clients[7];
+    x->active = y->active = true;
+    x->fd = a[0]; y->fd = b[0];
+    wl_new_obj(x,9,OBJ_SHM,NULL);
+    wl_new_obj(y,9,OBJ_SHM,NULL);
+    send_pool_part(a[1], 42, 8);
+    wl_client_recv(x);
+    assert(x->fd_count == 1 && x->recv_used == 8);
+    send_pool_part(b[1], 73, 16);
+    wl_client_recv(y);
+    uint32_t tail[] = {10,4096};
+    assert(write(a[1],tail,8) == 8);
+    wl_client_recv(x);
+    wl_shm_buf_t *px=wl_find_obj(x,10)->data, *py=wl_find_obj(y,10)->data;
+    assert(*(unsigned char *)px->data == 42 && *(unsigned char *)py->data == 73);
+    assert(fcntl(px->fd,F_GETFD) & FD_CLOEXEC);
+    assert(!x->fd_count && !y->fd_count);
+    send_pool_part(a[1], 85, 8); wl_client_recv(x);
+    int pending=x->pending_fds[x->fd_head];
+    close(a[1]); close(b[1]);
+    wl_client_recv(x); wl_client_recv(y);
+    assert(!x->active && !y->active && !x->fd_count && !x->n_objs);
+    assert(fcntl(pending,F_GETFD) == -1 && errno == EBADF);
+    memset(x,0,sizeof *x); memset(y,0,sizeof *y);
+    puts("[wayland] simultaneous split buffer requests, descriptor ownership and cleanup PASS");
+}
+
 static void lifecycle_test(void) {
     wl_client_t *c = &g_wl_clients[6], *other = &g_wl_clients[7];
     c->active = other->active = true;
@@ -211,6 +259,7 @@ static void dialog_test(void) {
 }
 
 int main(void) {
+    descriptor_test();
     lifecycle_test();
     dialog_test();
     buffer_damage_test();

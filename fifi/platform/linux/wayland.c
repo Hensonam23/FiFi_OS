@@ -507,6 +507,7 @@ static inline bool xwl_root_empty(const wl_surface_t *s) {
 #define WL_RECV_BUF 65536
 #define WL_SEND_BUF 65536
 #define MAX_OBJS_PER_CLIENT 512
+#define PENDING_FD_MAX 64
 
 struct wl_client {
     int       fd;
@@ -514,6 +515,8 @@ struct wl_client {
     bool      send_overflow;   /* true if a push overflowed — discard message */
     uint8_t   recv[WL_RECV_BUF];
     int       recv_used;
+    int       pending_fds[PENDING_FD_MAX];
+    int       fd_head, fd_count;
     uint8_t   send[WL_SEND_BUF];
     int       send_used;
     wl_obj_t  objs[MAX_OBJS_PER_CLIENT];
@@ -847,7 +850,7 @@ static void wl_delete_obj(wl_client_t *c, uint32_t id) {
 }
 
 /* Forward declaration — defined after server state globals */
-static int pending_fd_pop(void);
+static int pending_fd_pop(wl_client_t *c);
 
 /* A numeric object ID from another connection can name an unrelated window. */
 static wl_surface_t *surface_parent(const wl_surface_t *s) {
@@ -1725,7 +1728,7 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             int32_t  sz;      memcpy(&sz,      args+4, 4);
             wl_shm_buf_t *pool = calloc(1, sizeof(wl_shm_buf_t));
             if (!pool) {                    /* OOM: still consume this pool's fd */
-                int rx = pending_fd_pop();
+                int rx = pending_fd_pop(c);
                 if (rx >= 0) close(rx);
                 break;
             }
@@ -1733,7 +1736,7 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             pool->size = (size_t)sz;
             pool->fd   = -1;
             /* Pop the next queued fd — each create_pool has exactly one fd via cmsg */
-            int rx_fd = pending_fd_pop();
+            int rx_fd = pending_fd_pop(c);
             if (rx_fd >= 0) {
                 pool->fd   = rx_fd;
                 pool->data = mmap(NULL, pool->size, PROT_READ, MAP_SHARED, rx_fd, 0);
@@ -1844,7 +1847,7 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&stride, args + 8,  4);
             memcpy(&mh,     args + 12, 4);
             memcpy(&ml,     args + 16, 4);
-            int fd = pending_fd_pop();
+            int fd = pending_fd_pop(c);
             if (plane == 0 && p->fd < 0) {
                 p->fd       = fd;
                 p->offset   = off;
@@ -1907,7 +1910,7 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&fmt,  args + 12, 4);
             memcpy(&off0, args + 16, 4);
             memcpy(&str0, args + 20, 4);
-            int fd = pending_fd_pop();
+            int fd = pending_fd_pop(c);
             dmabuf_params_t prm = { .fd = fd, .offset = (uint32_t)off0,
                                     .stride = (uint32_t)str0,
                                     .modifier = FIFI_DRM_MOD_LINEAR };
@@ -2702,34 +2705,44 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
 
 /* ── Receive messages from a client ──────────────────────────────────────── */
 
-/* Pending fd queue — holds all fds received via SCM_RIGHTS in one recvmsg */
-#define PENDING_FD_MAX 8
-static int g_pending_fds[PENDING_FD_MAX];
-static int g_pending_fd_head = 0;
-static int g_pending_fd_tail = 0;
+/* A stream read may end partway through an FD-bearing message. Keep the
+ * descriptors with the connection until its own request is complete. */
+static int pending_fd_pop(wl_client_t *c) {
+    if (!c->fd_count) return -1;
+    int fd = c->pending_fds[c->fd_head];
+    c->fd_head = (c->fd_head + 1) % PENDING_FD_MAX;
+    c->fd_count--;
+    return fd;
+}
 
-static void recv_all_fds(struct msghdr *msgh) {
-    for (struct cmsghdr *cm = CMSG_FIRSTHDR(msgh); cm;
-         cm = CMSG_NXTHDR(msgh, cm)) {
+static bool recv_all_fds(wl_client_t *c, struct msghdr *msgh) {
+    bool complete = !(msgh->msg_flags & MSG_CTRUNC);
+    for (struct cmsghdr *cm = CMSG_FIRSTHDR(msgh); cm; cm = CMSG_NXTHDR(msgh, cm)) {
         if (cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SCM_RIGHTS) continue;
-        int nfds = (int)((cm->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        size_t nfds = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
         int *fds = (int *)CMSG_DATA(cm);
-        for (int i = 0; i < nfds; i++) {
-            if (((g_pending_fd_tail + 1) % PENDING_FD_MAX) == g_pending_fd_head) {
-                close(fds[i]);  /* queue full — drop */
+        for (size_t i = 0; i < nfds; i++) {
+            if (c->fd_count == PENDING_FD_MAX) {
+                close(fds[i]);
+                complete = false;
             } else {
-                g_pending_fds[g_pending_fd_tail] = fds[i];
-                g_pending_fd_tail = (g_pending_fd_tail + 1) % PENDING_FD_MAX;
+                c->pending_fds[(c->fd_head + c->fd_count) % PENDING_FD_MAX] = fds[i];
+                c->fd_count++;
             }
         }
     }
+    return complete;
 }
 
-static int pending_fd_pop(void) {
-    if (g_pending_fd_head == g_pending_fd_tail) return -1;
-    int fd = g_pending_fds[g_pending_fd_head];
-    g_pending_fd_head = (g_pending_fd_head + 1) % PENDING_FD_MAX;
-    return fd;
+static void close_connection(wl_client_t *c) {
+    int ci = (int)(c - g_wl_clients);
+    if (g_focus_ci == ci) { g_focus_ci = -1; g_focus_sid = 0; }
+    if (g_kbd_ci == ci) { g_kbd_ci = -1; g_kbd_sid = 0; }
+    if (g_iop_ci == ci) { g_iop = 0; g_iop_ci = -1; }
+    while (c->fd_count) close(pending_fd_pop(c));
+    if (c->fd >= 0) close(c->fd);
+    c->fd = -1;
+    c->active = false;
 }
 
 static void wl_client_recv(wl_client_t *c) {
@@ -2741,26 +2754,17 @@ static void wl_client_recv(wl_client_t *c) {
     msgh.msg_control    = anc;
     msgh.msg_controllen = sizeof(anc);
 
-    ssize_t n = recvmsg(c->fd, &msgh, MSG_DONTWAIT);
-    if (n <= 0) {
-        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-            fprintf(stderr, "[wayland] client fd=%d disconnected\n", c->fd);
-            /* Reclaim this connection's objects; reconnects have fresh IDs. */
-            for (int i = 0; i < c->n_objs; i++)
-                free_obj_data(&c->objs[i]);
-            c->n_objs = 0;
-            c->compositor_id = c->shm_id = c->seat_id = 0;
-            c->keyboard_id = c->pointer_id = c->output_id = c->xdg_wm_id = 0;
-            close(c->fd);
-            c->fd     = -1;
-            c->active = false;
-        }
+    ssize_t n = recvmsg(c->fd, &msgh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+    if (n <= 0 || !recv_all_fds(c, &msgh)) {
+        /* Missing descriptors would shift the queue for every later request. */
+        fprintf(stderr, "[wayland] client fd=%d disconnected\n", c->fd);
+        close_connection(c);
+        for (int i = 0; i < c->n_objs; i++) free_obj_data(&c->objs[i]);
+        c->n_objs = 0;
         return;
     }
     c->recv_used += (int)n;
-
-    /* Collect ALL ancillary fds into the pending queue (one per create_pool) */
-    recv_all_fds(&msgh);
 
     /* Parse complete messages from recv buffer */
     while (c->recv_used >= 8) {
@@ -2770,13 +2774,14 @@ static void wl_client_recv(wl_client_t *c) {
         memcpy(&hdr2,   c->recv + 4, 4);
         uint16_t opcode = (uint16_t)(hdr2 & 0xFFFF);
         uint16_t msg_sz = (uint16_t)(hdr2 >> 16);
-        if (msg_sz < 8) { /* malformed */ break; }
+        if (msg_sz < 8 || (msg_sz & 3)) { close_connection(c); return; }
         if (c->recv_used < msg_sz) break;  /* incomplete */
 
         const uint8_t *args = c->recv + 8;
         uint32_t args_len   = msg_sz - 8;
 
         wl_handle_msg(c, obj_id, opcode, args, args_len);
+        if (!c->active) return;
 
         /* Consume message from buffer */
         memmove(c->recv, c->recv + msg_sz, c->recv_used - msg_sz);
@@ -2791,12 +2796,12 @@ static void wl_client_flush(wl_client_t *c) {
     if (n > 0) {
         memmove(c->send, c->send + n, c->send_used - n);
         c->send_used -= n;
-    } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+    } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
         /* Objects are NOT freed here: flush is called mid-dispatch while callers
          * still hold pointers into the object pool. The slot's objects are
          * freed when it is reused in wayland_poll(). */
         fprintf(stderr, "[wayland] flush error fd=%d: %s\n", c->fd, strerror(errno));
-        close(c->fd); c->fd = -1; c->active = false;
+        close_connection(c);
     }
 }
 
@@ -4765,10 +4770,10 @@ void wayland_poll(void) {
 
 void wayland_shutdown(void) {
     for (int i = 0; i < MAX_WL_CLIENTS; i++) {
-        if (g_wl_clients[i].fd >= 0) {
-            close(g_wl_clients[i].fd);
-            g_wl_clients[i].fd = -1;
-        }
+        wl_client_t *c = &g_wl_clients[i];
+        close_connection(c);
+        for (int oi = 0; oi < c->n_objs; ++oi) free_obj_data(&c->objs[oi]);
+        c->n_objs = 0;
     }
     if (g_wl_fd >= 0) { close(g_wl_fd); g_wl_fd = -1; }
     if (g_sock_path[0]) unlink(g_sock_path);

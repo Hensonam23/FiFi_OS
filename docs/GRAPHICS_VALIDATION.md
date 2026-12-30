@@ -1,5 +1,23 @@
 # Graphics validation
 
+## Repeated window creation and teardown
+
+Run this probe as the desktop user with the Wayland session environment.
+It creates 2,048 unmapped surfaces, requests two callbacks per commit and
+checks that the compositor releases client IDs for reuse. Each round trip
+covers 16 surfaces. This tests the display connection without opening or
+closing any of the user's windows.
+
+```sh
+gcc -O2 -Wall -Wextra -Werror test/presentation/surface_reuse.c -o build-linux/surface-reuse -lwayland-client
+XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=wayland-0 timeout 15 build-linux/surface-reuse
+```
+
+The presentation suite also interleaves two real socket pairs with
+different shared memory files and identical object numbers. It checks
+that each connection gets its own pixels, incomplete requests survive
+short reads and unused descriptors close on disconnect.
+
 ## December 30 desktop checks
 
 The V1.050 laptop showed an opaque black X desktop around Steam's

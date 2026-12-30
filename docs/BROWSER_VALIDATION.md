@@ -1,5 +1,14 @@
 # Browser playback validation
 
+## December 30 fullscreen playback with partial uploads
+
+LibreWolf on the V1.057 laptop completed a six-minute muted 720p30 VP9
+run in a temporary profile. The player reported 10,793 frames, zero
+dropped frames and zero stalls. At 312 seconds, the internal display was
+enabled and the live fullscreen frame had no desktop panels. The update
+was downloading in the background. This does not test normal-profile
+YouTube or establish hardware video decoding.
+
 ## December 30 laptop retest
 
 On the V1.050 boot, LibreWolf completed a six-minute muted 720p30 VP9
