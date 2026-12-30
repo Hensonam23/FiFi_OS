@@ -21,6 +21,14 @@ static inline bool screenshot_store(const char *dir, unsigned *index, const void
         if (fd >= 0 || errno != EEXIST) break;
     }
     if (fd < 0) { close(base); return false; }
+    /* The compositor runs as root. Keep the directory root-controlled
+     * and give only the normal desktop account access to the new file. */
+    if (geteuid() == 0 && fchown(fd, 1000, 1000) < 0) {
+        close(fd);
+        unlinkat(base, name, 0);
+        close(base);
+        return false;
+    }
     const unsigned char *bytes = data;
     while (size) {
         ssize_t n = write(fd, bytes, size);

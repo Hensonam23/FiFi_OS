@@ -395,7 +395,7 @@ static void take_screenshot(void) { g_want_shot = 1; }
 static void save_screenshot(bool accelerated) {
     static unsigned s_idx;
     const char *dir = "/fifi-data/screenshots";
-    mkdir(dir, 0700);
+    mkdir(dir, 0755);
     char name[32];
     uint32_t w = g_lmfb.width, h = g_lmfb.height;
     uint32_t pitch32 = g_lmfb.pitch / 4;

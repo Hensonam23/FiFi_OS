@@ -15,6 +15,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(name, "shot003.png"));
     struct stat st;
     assert(stat(name, &st) == 0 && (st.st_mode & 0777) == 0600);
+    assert(st.st_uid == (geteuid() == 0 ? 1000 : geteuid()));
     int old = open("shot001.png", O_RDONLY);
     assert(read(old, data, 4) == 4 && !strcmp(data, "keep"));
     close(old);
