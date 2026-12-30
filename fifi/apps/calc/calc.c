@@ -16,6 +16,7 @@
 /* ── IPC ─────────────────────────────────────────────────────────────────── */
 #include "../../shared/app_ipc.h"
 #include "../../shared/app_ui.h"
+#include "../../shared/ai_calculation.h"
 
 /* ── Window ──────────────────────────────────────────────────────────────── */
 #define WIN_W   280
@@ -355,7 +356,16 @@ static void msg_reset(MsgState *m) {
 }
 
 /* ── Main ────────────────────────────────────────────────────────────────── */
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--evaluate")) {
+        char input[514], result[128];
+        size_t n = fread(input, 1, sizeof input - 1, stdin);
+        if (ferror(stdin) || memchr(input, 0, n)) return 1;
+        input[n] = 0;
+        fifi_calculate(input, result, sizeof result);
+        puts(result);
+        return 0;
+    }
     if (!font_load("/fifi-data/fonts/ter16b.psf"))
         font_load("/fifi-data/fonts/default.psf");
 

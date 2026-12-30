@@ -186,6 +186,17 @@ with open(sys.argv[1],'w') as f:
 PY
 }
 fixture 1 "DONE: sample"
+gcc -O2 -Wall -Wextra -Werror -Wno-unused-parameter "$ROOT/fifi/apps/calc/calc.c" -lm -o "$TMP/calc"
+FIFI_CALC="$TMP/calc" run_session <<< $'/permissions chat\n/calc -p 1 10793 / 360\n/calc 4 - 1 * 2\n/calc (4 - 1) * -2\n/calc 1/0\n/calc $(echo bad)\n/exit'
+[[ ! -e "$FAKE_CALLS" ]]
+grep -q 'FiFi> 30.0$' "$TMP/session"
+grep -q 'FiFi> 2$' "$TMP/session"
+grep -q 'FiFi> -6$' "$TMP/session"
+grep -q 'Cannot divide by zero' "$TMP/session"
+grep -q 'Expected a decimal number' "$TMP/session"
+FIFI_CALC="$TMP/calc" FIFI_TEXT_CHAT=1 run_session <<< $'/private\n/calc 3.5 * .5\n/exit'
+[[ ! -e "$FAKE_CALLS" ]]
+grep -q 'FiFi> 1.75$' "$TMP/session"
 run_session <<< $'why is typing slow in this terminal?\n/exit'
 python3 -c 'import json,sys; assert "RUN:" not in json.load(open(sys.argv[1]))["grammar"]' "$FAKE_REQUEST"
 grep -q 'Local key echo' "$FAKE_REQUEST"

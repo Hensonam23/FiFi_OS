@@ -113,6 +113,7 @@ static bool history_command(const char *line) {
         msgs_add(ROLE_NOTE,"/open NAME.txt attaches a document for editing. /save NAME.txt saves the last reply. "
                  "/replace needs confirmation. /detach stops including a document. Also supports .md, .csv and .tsv.\n"
                  "/search QUERY looks up a topic after approval. Include site:example.org to limit results.\n"
+                 "/calc (3 + 2) * 4 calculates locally. /calc -p 1 10793 / 360 rounds to one decimal.\n"
                  "/new starts a saved chat. /private starts a temporary one.\n"
                  "/chats lists conversations. /resume ID opens one. /delete removes this one.\n"
                  "/history 20 shows the previous 20 turns. /chats 20 lists older conversations.");

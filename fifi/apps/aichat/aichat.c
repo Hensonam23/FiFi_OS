@@ -32,6 +32,7 @@
 #include "../../shared/app_ipc.h"
 #include "../../shared/app_ui.h"
 #include "../../shared/ai_context.h"
+#include "../../shared/ai_calculation.h"
 
 /* ── Window geometry ─────────────────────────────────────────────────────── */
 #define DEF_WIN_W  780
@@ -49,6 +50,7 @@
     "You are FiFi, a friendly and concise assistant running locally on " \
     "the user's own PC. Help with research and document drafting. Refer programming " \
     "and terminal tasks to fifi-agent. Use /search QUERY for approved web searches. " \
+    "For arithmetic users can enter /calc EXPRESSION for a local calculation. " \
     "Keep answers short and to the point. IMPORTANT: you " \
     "can draft and revise text. The user can save your exact reply with /save NAME.txt, " \
     "attach with /open NAME.txt and confirm /replace. Never claim you saved a file yourself. " \
@@ -704,6 +706,17 @@ static void submit_input(void) {
         free(num);
     }
     msgs_add(ROLE_USER, g_input);
+    if (!strcasecmp(g_input, "/calc") || !strncasecmp(g_input, "/calc ", 6)) {
+        char result[128];
+        fifi_calculate(g_input + 5, result, sizeof result);
+        snprintf(g_reply, sizeof g_reply, "%s", result);
+        g_reply_len = strlen(g_reply);
+        checkpoint(true);
+        turn_id[0] = 0;
+        msgs_add(ROLE_AI, result);
+        g_input_len = g_input[0] = 0;
+        return;
+    }
     g_input_len = 0; g_input[0] = '\0';
     g_stick = true;
     ai_start();

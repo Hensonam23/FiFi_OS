@@ -12,6 +12,15 @@ readiness requires a successful HTTP response with status `ok`.
 
 ## December 30 installed desktop checks
 
+On V1.063 during fullscreen playback, a warm agent review ran `fifi-health`
+and reported the 17 checks and their limits in 7.36 seconds. A short
+follow-up in a new conversation took 1.54 seconds. These are individual
+trials. The model also rounded 10,793 / 360 incorrectly and claimed a
+calculation after the command was declined. V1.064 ends canceled turns
+locally. V1.065 adds `/calc -p 1 10793 / 360` in both clients. This
+returns 30.0 without model inference. Free-form replies can still contain
+incorrect arithmetic.
+
 On V1.059, the terminal agent answered a short project-name prompt in
 18 seconds including startup. The second session recovered the name in
 two seconds with the local server warm. Both used the installed Qwen2.5

@@ -1,5 +1,16 @@
 # Browser playback validation
 
+## December 30 V1.063 laptop retest
+
+In General, LibreWolf completed 360 seconds of muted local VP9 playback
+at 2560x1600 with 10,793 frames, no drops and no stalls. Both panels stayed
+hidden at 312 seconds. A separate silent 10:01 YouTube timer ran fullscreen
+past the idle timeout while the local AI handled questions. The player
+reported `MediaDecoder::PlaybackEnded` and `PLAY_STATE_ENDED`. The compositor
+logged no display blanking. This test copied playback preferences and uBlock
+Origin 1.78.0 data into a temporary profile without sign-in or browsing data.
+The normal-profile failure remains open.
+
 ## December 30 fullscreen playback with partial uploads
 
 LibreWolf on the V1.057 laptop completed a six-minute muted 720p30 VP9

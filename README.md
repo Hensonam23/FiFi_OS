@@ -259,6 +259,8 @@ Long turns may be excerpted while the full saved text stays accessible.
 | `/new`, `/reset` | Start a fresh saved conversation and keep the previous one. |
 | `/private` | Switch to a temporary conversation. Use `/new` to start saving again. |
 | `/delete` | Confirm deletion of the current saved conversation. |
+| `/calc (3 + 2) * 4` | Calculate locally in Chat or the terminal without asking the model. Use decimal numbers, parentheses and `+ - * /`. |
+| `/calc -p 1 10793 / 360` | Round the final answer to one decimal place (30.0). Precision can be 0 through 9. |
 
 FiFi commits questions, checkpoints streaming replies and marks incomplete
 answers. An interruption can lose the last unsaved words. Reopening a chat
