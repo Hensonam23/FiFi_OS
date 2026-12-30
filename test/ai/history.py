@@ -15,6 +15,21 @@ with tempfile.TemporaryDirectory() as home:
     db = private / "history.db"
     chat = call("latest", "agent")
     assert call("latest", "chat") != chat
+    # Unsafe files must still be rejected, even with the wider lock scope.
+    for suffix in ("-journal", "-wal", "-shm"):
+        sidecar = private / (db.name + suffix)
+        sidecar.write_bytes(b"test")
+        sidecar.chmod(0o644)
+        call("list", good=False)
+        sidecar.unlink()
+    # A slow pipe must not lock the whole database while waiting for input.
+    writer = subprocess.Popen([tool, "begin", chat], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        subprocess.run([tool, "list"], timeout=5, check=True)
+    finally:
+        writer.communicate()
+    assert writer.returncode != 0
     text = "private test note 日本語 😀\n\n" * 1200
     turn = call("begin", chat, text=text)
     call("draft", turn, text="partial response")
@@ -48,6 +63,8 @@ time.sleep(20)
         call("finish", t, text=f"a{i}")
     with concurrent.futures.ThreadPoolExecutor(4) as workers:
         list(workers.map(send, range(45)))
+    with sqlite3.connect(db) as c:
+        assert c.execute("SELECT count(*) FROM turns WHERE done=1").fetchone()[0] == 46
     assert "final message" in call("history",chat,40)
     assert "final message" not in call("context",chat)
     with sqlite3.connect(db) as c:

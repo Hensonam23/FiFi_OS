@@ -88,6 +88,11 @@ echo '[ai-test] GPU selection, readiness, active requests, Play policy and PID r
 
 gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/fifi/platform/linux/fifi-memory.c" \
     -lsqlite3 -lcrypto -lz -o "$TMP/memory"
+gcc -std=c11 -O2 -Wall -Wextra -Werror "$ROOT/fifi/platform/linux/fifi-memory.c" \
+    "$ROOT/test/ai/history-lock.c" -Wl,--wrap=sqlite3_exec -lsqlite3 -lcrypto -lz -o "$TMP/locked-memory"
+mkdir "$TMP/lock-home"
+HOME="$TMP/lock-home" "$TMP/locked-memory" latest chat > /dev/null
+printf 'test' | HOME="$TMP/lock-home" "$TMP/locked-memory" begin 1 > /dev/null
 gcc -std=c11 -O2 -Wall -Wextra -Werror -I/usr/include/libxml2 \
     "$ROOT/test/ai/search.c" -lcurl -lxml2 -o "$TMP/search"
 "$TMP/search" > "$TMP/results"

@@ -66,7 +66,9 @@ static bool private_file(const char *name) {
         (st.st_mode & 077)) fail("unsafe storage permissions");
     return true;
 }
-static void open_store(void) {
+/* Keep this directory locked until SQLite closes. A second helper must
+ * never validate a journal while the first one is creating or unlinking it. */
+static int open_store(void) {
     const char *home = getenv("HOME");
     umask(0077);
     if (!home || *home != '/' || chdir(home)) fail("missing home directory");
@@ -101,7 +103,7 @@ static void open_store(void) {
         " question BLOB, answer BLOB, done INTEGER NOT NULL DEFAULT 0,created INTEGER DEFAULT(unixepoch()));"
         "CREATE INDEX IF NOT EXISTS sequence ON turns(chat,id);");
     if (fsync(d)) fail("cannot sync storage");
-    close(d);
+    return d;
 }
 
 /* Version byte, random GCM nonce, tag and DEFLATE data. Authenticate the
@@ -124,12 +126,15 @@ static void codec(bool seal, unsigned char *blob, int len, unsigned char *plain,
         fail("cannot authenticate message");
     EVP_CIPHER_CTX_free(c);
 }
-static void save(Id id, bool question, bool done) {
-    unsigned char input[LIMIT+1], compressed[LIMIT+128], blob[HEADER+LIMIT+128];
-    size_t size=fread(input,1,sizeof input,stdin);
+static size_t read_message(unsigned char *input) {
+    size_t size=fread(input,1,LIMIT+1,stdin);
     if (!size || size>LIMIT || ferror(stdin)) fail("message too large or empty");
     for(size_t i=0;i<size;i++) if ((input[i]<32 && input[i]!='\n' && input[i]!='\t') || input[i]==127)
         input[i]=' ';
+    return size;
+}
+static void save(Id id, bool question, bool done, const unsigned char *input, size_t size) {
+    unsigned char compressed[LIMIT+128], blob[HEADER+LIMIT+128];
     uLongf len=sizeof compressed;
     if (compress2(compressed,&len,input,size,Z_DEFAULT_COMPRESSION)!=Z_OK ||
         RAND_bytes(blob+1,12)!=1) fail("cannot encode message");
@@ -245,8 +250,12 @@ static void list_chats(Id offset) {
 
 int main(int argc,char **argv) {
     if(argc<2 || argc>4) return 2;
-    open_store();
     const char *op=argv[1];
+    /* A client still streaming input must not block other conversations. */
+    unsigned char input[LIMIT+1];
+    bool writing = argc >= 3 && (!strcmp(op,"begin") || !strcmp(op,"finish") || !strcmp(op,"draft"));
+    size_t size = writing ? read_message(input) : 0;
+    int dir = open_store();
     if(!strcmp(op,"list") && argc<=3) list_chats(argc==3?number(argv[2]):0);
     else if((!strcmp(op,"new") || !strcmp(op,"latest") || !strcmp(op,"select")) &&
             argc==(!strcmp(op,"select")?4:3) && (!strcmp(argv[2],"chat") || !strcmp(argv[2],"agent")))
@@ -255,14 +264,14 @@ int main(int argc,char **argv) {
         Id id=number(argv[2]);
         if(!strcmp(op,"history") || !strcmp(op,"load") || !strcmp(op,"context"))
             history(id,!strcmp(op,"load"),!strcmp(op,"context"),argc==4?number(argv[3]):0);
-        else if(!strcmp(op,"begin")) save(id,true,false);
-        else if(!strcmp(op,"finish") || !strcmp(op,"draft")) save(id,false,!strcmp(op,"finish"));
+        else if(writing) save(id,!strcmp(op,"begin"),!strcmp(op,"finish"),input,size);
         else if(!strcmp(op,"delete")) {
             sqlite3_stmt *p=query("DELETE FROM chats WHERE id=?");
             bind_id(p,1,id); changed(p);
         } else return 2;
     } else return 2;
-    sqlite3_close(db);
+    if(sqlite3_close(db) != SQLITE_OK) fail("cannot close history");
+    close(dir);
     OPENSSL_cleanse(key,sizeof key);
     return fflush(stdout) ? 1 : 0;
 }
