@@ -98,3 +98,4 @@ bash "$ROOT/test/ai/agent-support.sh"
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
     "$ROOT/test/ai/chat.c" -o "$TMP/chat"
 HOME="$TMP" "$TMP/chat"
+bash "$ROOT/test/ai/model-update.sh"

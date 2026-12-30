@@ -1,0 +1,91 @@
+#!/bin/sh
+# Refresh the selected catalog file, never silently change model families.
+# Active readers retain their open file. The next model start uses the new one.
+set -eu
+if [ "$(id -u)" = 0 ] && [ -x /bin/fifi-user-exec ]; then
+    exec /bin/fifi-user-exec "$0" "$@"
+fi
+umask 077
+AI_DIR=${FIFI_AI_DIR:-/fifi-data/ai}
+mode=${1:---update}
+[ -d "$AI_DIR" ] || exit 0
+case "$mode" in
+    --off) touch "$AI_DIR/no-auto-update"; echo "Automatic model checks off"; exit 0;;
+    --on) rm -f "$AI_DIR/no-auto-update"; echo "Automatic model checks on"; exit 0;;
+    --auto|--check|--update|--rollback) ;;
+    *) echo "Usage: fifi-ai-update [--check|--on|--off|--update|--rollback]" >&2; exit 2;;
+esac
+[ -s "$AI_DIR/model.conf" ] || exit 0
+exec 8>"$AI_DIR/model-update.lock"
+flock -n 8 || exit 0
+id=$(sed -n 's/^id=//p' "$AI_DIR/model.conf")
+file=$(sed -n 's/^file=//p' "$AI_DIR/model.conf")
+case "$id" in ''|*[!A-Za-z0-9._-]*) exit 0;; esac
+[ "$file" = "models/$id.gguf" ] || exit 0
+target=$AI_DIR/$file
+[ -f "$target" ] && [ ! -L "$target" ] || exit 0
+prev=$target.previous
+if [ "$mode" = --rollback ]; then
+    [ -f "$prev" ] && [ ! -L "$prev" ] || { echo 'No previous model available.'; exit 1; }
+    touch "$AI_DIR/no-auto-update"
+    mv -f "$prev" "$target"
+    echo 'Previous model restored for the next start. Automatic updates paused.'
+    exit 0
+fi
+stamp="$AI_DIR/checked-$id"
+now=$(date +%s)
+if [ "$mode" = --auto ]; then
+    [ ! -f "$AI_DIR/no-auto-update" ] || exit 0
+    [ "$(cat /fifi-data/system-profile 2>/dev/null || true)" != play ] || exit 0
+    if [ -e /sys/class/power_supply/BAT0 ] || [ -e /sys/class/power_supply/BAT1 ]; then
+        grep -qs '^1$' /sys/class/power_supply/AC*/online || exit 0
+    fi
+    last=$(cat "$stamp" 2>/dev/null || true)
+    case "$last" in ''|*[!0-9]*) last=0;; esac
+    [ "$now" -lt "$last" ] || [ "$((now-last))" -ge 604800 ] || exit 0
+fi
+. "${FIFI_MODEL_CATALOG:-/usr/share/fifi/ai-catalog.sh}"
+. "${FIFI_VERIFY_LIB:-/usr/share/fifi/verified-download.sh}"
+url=$(printf '%s\n' "$MODELS" | awk -F'|' -v id="$id" '$1==id {print $6;exit}')
+case "$url" in https://huggingface.co/bartowski/*/resolve/main/*.gguf) ;; *) exit 0;; esac
+sha=$(fifi_huggingface_lfs_sha256 "$url")
+printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{64}$' || { echo 'Catalog checksum unavailable.'; exit 1; }
+if fifi_verify_sha256 "$target" "$sha"; then
+    echo "$now" >"$stamp"
+    echo "$id is current."
+    exit 0
+fi
+echo "New catalog file available for $id."
+[ "$mode" != --check ] || exit 0
+size=$(stat -c %s "$target")
+free=$(df -Pk "$AI_DIR" | awk 'NR==2 {print $4}')
+[ "$size" -gt 0 ] && [ "$free" -gt "$((size/1024 + size/4096 + 1048576))" ] ||
+    { echo 'Insufficient free space for safe replacement.'; exit 1; }
+# Avoid competing with the desktop for the last usable RAM during validation.
+if [ "$mode" = --auto ]; then
+    available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    [ "$available" -gt "$((size/1024+2097152))" ] || exit 0
+fi
+work=$(mktemp -d "$AI_DIR/models/.update.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+candidate="$work/test.gguf"
+curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 3600 \
+    --max-filesize "$((size + size/4))" -o "$candidate" "$url"
+fifi_verify_sha256 "$candidate" "$sha" || { echo 'Invalid model checksum.'; exit 1; }
+# Text-only test with no tools, no user context and no GPU allocation.
+timeout 300 llama-cli -m "$candidate" --device none --gpu-layers 0 --fit off \
+    --no-warmup -st --simple-io --no-display-prompt -t 2 -c 512 -n 12 \
+    -p 'Reply with the single word READY.' </dev/null >"$work/output" 2>"$work/error" &&
+    grep -Eq '^[[:space:]]*READY[.!]?[[:space:]]*$' "$work/output" ||
+    { echo 'Model test failed. Existing model kept.'; exit 1; }
+[ "$(sed -n 's/^file=//p' "$AI_DIR/model.conf")" = "$file" ] || exit 1
+if [ "$mode" = --auto ]; then [ ! -f "$AI_DIR/no-auto-update" ] || exit 0; fi
+sync
+ln "$target" "$work/previous"
+mv -f "$work/previous" "$prev"
+sync
+mv -f "$candidate" "$target"
+echo "$now" >"$stamp"
+sync
+echo "$id verified and updated. The next model start will use it."

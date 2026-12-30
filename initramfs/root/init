@@ -976,6 +976,12 @@ fifi_confirm_boot_success() {
 # exited network/service wrappers from accumulating as zombie processes.
 if [ -n "$FIFI_COMPOSITOR" ]; then
     fifi_confirm_boot_success &
+    if [ "$FIFI_SELFTEST" != 1 ] && [ -f /fifi-data/installed ] && [ -s /fifi-data/ai/model.conf ]; then
+        # Work after startup without blocking desktop readiness or the first chat.
+        (sleep 120
+         /bin/fifi-user-exec /bin/sh -c 'exec nice -n 15 /usr/bin/fifi-ai-update --auto > /fifi-data/ai/model-update.log 2>&1'
+        ) &
+    fi
     while :; do
         if [ "$FIFI_SELFTEST" = 1 ]; then
             fifi_boot_selftest &

@@ -116,7 +116,7 @@ fifi_huggingface_lfs_sha256() {
     [ -n "$_fifi_owner" ] && [ -n "$_fifi_repo" ] &&
         [ -n "$_fifi_file" ] || return 1
 
-    curl -fsSL --max-time 30 \
+    curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 30 \
         "https://huggingface.co/api/models/${_fifi_owner}/${_fifi_repo}?blobs=true" |
         sed 's/},{/}\n{/g' |
         grep -F "\"rfilename\":\"$_fifi_file\"" |
