@@ -148,7 +148,38 @@ static void buffer_damage_test(void) {
     puts("[wayland] packed popup offsets, stride, merged damage and full fallback PASS");
 }
 
+static void dialog_test(void) {
+    wl_client_t *c = &g_wl_clients[5];
+    c->active = true; c->fd = -1;
+    wl_surface_t *p = window(c, 71, 2), *d = window(c, 81, 3);
+    d->own_w = 400; d->own_h = 150;
+    uint32_t id = p->xdg_toplevel_id;
+    request(c, d->xdg_toplevel_id, XDG_TOPLEVEL_SET_PARENT, &id, 1);
+    assert(dialog_parent(d) == p);
+    request(c, id, XDG_TOPLEVEL_SET_PARENT, &d->xdg_toplevel_id, 1);
+    assert(!dialog_parent(p));
+    place_dialog(d);
+    assert(d->x == 500 && d->y == 425);
+    p->x = 1490; p->y = -380;
+    d->ssd = true;
+    place_dialog(d);
+    assert(d->x == 1520 && d->y == 76 + SSD_TITLE_H);
+    g_kbd_ci = 5; g_kbd_sid = d->surface_id;
+    request(c, d->xdg_toplevel_id, XDG_TOPLEVEL_DESTROY, NULL, 0);
+    assert(g_kbd_sid == p->surface_id && !d->mapped);
+    g_kbd_ci = -1; g_kbd_sid = 0;
+    d = window(c, 81, 3);
+    request(c, d->xdg_toplevel_id, XDG_TOPLEVEL_SET_PARENT, &id, 1);
+    assert(dialog_parent(d) == p);
+    window(c, 71, 2); /* parent ID reused */
+    assert(!dialog_parent(d));
+    wl_delete_obj(c, 71); wl_delete_obj(c, 81);
+    memset(c, 0, sizeof *c);
+    puts("[window-controls-test] dialog positioning, parent focus and reused IDs PASS");
+}
+
 int main(void) {
+    dialog_test();
     buffer_damage_test();
     g_w = 1920; g_h = 1080;
     wl_client_t *office = &g_wl_clients[0], *browser = &g_wl_clients[1];

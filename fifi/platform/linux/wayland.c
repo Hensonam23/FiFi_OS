@@ -486,6 +486,7 @@ typedef struct {
      * X window manager can correlate the X window to this surface. */
     uint64_t     xwl_serial;
     uint64_t     instance_id;
+    uint64_t     transient_parent; /* original toplevel instance, never a reused object ID */
 } wl_surface_t;
 
 /* "Is a managed toplevel window" — an xdg_toplevel OR a rootless-XWayland X11
@@ -1335,6 +1336,42 @@ static uint32_t g_iop_edges;        /* resize edges */
 
 /* Object IDs are local to a connection. A browser and a document can
  * both use the same ID, even while one of them is fullscreen. */
+static uint64_t window_instance(wl_surface_t *s) {
+    if (!s->instance_id) s->instance_id = ++g_instance_serial;
+    return s->instance_id;
+}
+
+static wl_surface_t *dialog_parent(const wl_surface_t *s) {
+    if (!s || !s->owner || !s->transient_parent) return NULL;
+    wl_client_t *c = s->owner;
+    for (int i = 0; i < c->n_objs; ++i) {
+        if (c->objs[i].type != OBJ_SURFACE) continue;
+        wl_surface_t *p = c->objs[i].data;
+        if (p && p->instance_id == s->transient_parent && p->xdg_toplevel_id &&
+            p->mapped && !p->pending_destroy) return p;
+    }
+    return NULL;
+}
+
+/* A dialog can commit a much smaller buffer than the initial configure.
+ * Place that first real frame over its parent, keeping the titlebar and
+ * controls inside the work area. Later repaints respect a user's drag. */
+static void place_dialog(wl_surface_t *s) {
+    if (!s->transient_parent || s->maximized || s->fullscreen) return;
+    wl_surface_t *parent = dialog_parent(s);
+    if (!parent) return;
+    int32_t x, y, w, h;
+    wl_maxarea(s->ssd, &x, &y, &w, &h);
+    int32_t left = parent->x + (parent->own_w - s->own_w) / 2;
+    int32_t top = parent->y + (parent->own_h - s->own_h) / 2;
+    if (left > x + w - s->own_w) left = x + w - s->own_w;
+    if (top > y + h - s->own_h) top = y + h - s->own_h;
+    s->restore_x = s->x = left < x ? x : left;
+    s->restore_y = s->y = top < y ? y : top;
+    s->restore_w = s->own_w;
+    s->restore_h = s->own_h;
+}
+
 static wl_surface_t *find_surface_by_toplevel(wl_client_t *c, uint32_t id) {
     for (int i = 0; i < c->n_objs; i++) {
         if (c->objs[i].type != OBJ_SURFACE) continue;
@@ -1572,6 +1609,7 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                     if (src && src->data) {
                         bool first_map = !s->mapped;
                         surface_copy_buffer(s, src);
+                        if (first_map && s->mapped) place_dialog(s);
                         if (first_map && s->mapped && s->xdg_toplevel_id && wl_is_toplevel_role(s)
                             && !s->minimized && !s->x11_override && !s->is_xwl_root)
                             wl_focus_toplevel(c, s);
@@ -2039,7 +2077,18 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
 
     /* ── xdg_toplevel ────────────────────────────────────────────────── */
     case OBJ_XDG_TOPLEVEL:
-        if (opcode == XDG_TOPLEVEL_SET_APP_ID && args_len >= 4) {
+        if (opcode == XDG_TOPLEVEL_SET_PARENT && args_len >= 4) {
+            uint32_t parent_id;
+            memcpy(&parent_id, args, 4);
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
+            wl_surface_t *p = parent_id ? find_surface_by_toplevel(c, parent_id) : NULL;
+            if (!s || s == p) break;
+            /* Restrict the chain to this connection. Reject cycles. */
+            wl_surface_t *ancestor = p;
+            for (int depth = 0; ancestor && depth < 32 && ancestor != s; ++depth)
+                ancestor = dialog_parent(ancestor);
+            if (!ancestor) s->transient_parent = p ? window_instance(p) : 0;
+        } else if (opcode == XDG_TOPLEVEL_SET_APP_ID && args_len >= 4) {
             uint32_t n; memcpy(&n, args, 4);
             if (n && n <= args_len - 4u) {
                 for (int i = 0; i < c->n_objs; i++) {
@@ -2185,6 +2234,16 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                 }
             }
         } else if (opcode == XDG_TOPLEVEL_DESTROY) {
+            wl_surface_t *s = find_surface_by_toplevel(c, obj_id);
+            wl_surface_t *parent = dialog_parent(s);
+            if (s) {
+                if (parent && !parent->minimized && g_kbd_ci == (int)(c - g_wl_clients)
+                    && g_kbd_sid == s->surface_id)
+                    wl_focus_toplevel(c, parent);
+                s->xdg_toplevel_id = 0;
+                s->transient_parent = 0;
+                s->mapped = false;
+            }
             wl_delete_obj(c, obj_id);
         }
         break;
@@ -3825,9 +3884,7 @@ bool wayland_toplevel_info(int idx, char *title, int max, bool *focused) {
 
 uint64_t wayland_toplevel_token(int idx) {
     wl_surface_t *s = wl_nth_toplevel(idx, NULL);
-    if (!s) return 0;
-    if (!s->instance_id) s->instance_id = ++g_instance_serial;
-    return s->instance_id;
+    return s ? window_instance(s) : 0;
 }
 void wayland_toplevel_close_token(uint64_t token) {
     if (!token) return;
