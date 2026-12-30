@@ -79,7 +79,7 @@ gitlab:*)
               | sed 's/^"url":"//;s/"$//')
     ;;
 *)
-    rel=$(curl -sL --max-time 30 "https://api.github.com/repos/$repo/releases?per_page=30" || true)
+    rel=$(curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 30 "https://api.github.com/repos/$repo/releases?per_page=30" || true)
     allpairs="$(printf '%s' "$rel" | fifi_github_appimage_pairs || true)"
     ;;
 esac
@@ -133,7 +133,7 @@ image="$stage/$name.AppImage"
 if [ -n "$srcfile" ]; then
     cp "$srcfile" "$image"
 else
-    curl -fsL --max-time 1800 "$url" -o "$image"
+    curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 1800 "$url" -o "$image"
 fi
 fifi_verify_sha256 "$image" "$expected_sha" || {
     echo "SHA-256 mismatch for $name; install refused" >&2

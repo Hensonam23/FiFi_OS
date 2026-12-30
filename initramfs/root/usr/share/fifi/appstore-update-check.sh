@@ -40,7 +40,7 @@ resolve() {
         sha="$(fifi_gitlab_package_sha256 "$proj" "$url")"
         [ -n "$url" ] && [ -n "$sha" ] && printf '%s|%s' "$url" "$sha" ;;
     *)
-        rel=$(curl -sL --max-time 30 "https://api.github.com/repos/$spec/releases?per_page=30")
+        rel=$(curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 30 "https://api.github.com/repos/$spec/releases?per_page=30")
         fifi_pick_x86_64_pair "$(printf '%s' "$rel" | fifi_github_appimage_pairs)" ;;
     esac
 }

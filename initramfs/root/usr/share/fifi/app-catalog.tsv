@@ -11,3 +11,114 @@ Steam	Game	ivan-hc/Steam-appimage		Valve's game store and launcher - install and
 VSCodium	Development	VSCodium/vscodium		Community build of VS Code without Microsoft telemetry.
 Obsidian	Office	obsidianmd/obsidian-releases		Powerful knowledge base and note-taking app built on local Markdown files.
 qBittorrent	Network	qbittorrent/qBittorrent		Free and open-source BitTorrent client.
+86Box	System	86Box/86Box		Emulate vintage PC hardware.
+AFFiNE	Office	toeverything/AFFiNE		Organize documents, whiteboards and projects.
+Antares	Development	antares-sql/antares		Connect to SQL databases and run queries.
+AntiMicroX	Game	AntiMicroX/antimicrox		Map a game controller to keyboard and mouse input.
+AppFlowy	Office	AppFlowy-IO/AppFlowy		Organize projects, tables and documents.
+Arduino-IDE	Development	arduino/arduino-ide		Write sketches and program microcontrollers.
+Artisan	Science	artisan-roaster-scope/artisan		Monitor and chart coffee roasting data.
+Avogadro	Science	OpenChemistry/avogadrolibs		View and edit molecular structures.
+BambuStudio	Graphics	bambulab/BambuStudio		Prepare and monitor 3D prints.
+Bazecor	Utility	Dygmalab/Bazecor		Configure compatible Dygma keyboards.
+Beekeeper-Studio	Development	beekeeper-studio/beekeeper-studio		Browse tables and query SQL databases.
+Blockbench	Graphics	JannisX11/blockbench		Model and animate low-poly 3D objects.
+Colorpicker	Graphics	Toinane/colorpicker		Pick colors and copy their numeric values.
+Cool-Retro-Term	Utility	Swordfish90/cool-retro-term		Use a terminal with a retro display style.
+CP-Editor	Development	cpeditor/cpeditor		Write and test programming exercises.
+Cryptomator	Utility	cryptomator/cryptomator		Encrypt files before syncing them to cloud storage.
+Cura	Graphics	Ultimaker/Cura		Prepare 3D models for printing.
+darktable	Graphics	darktable-org/darktable		Catalog and edit digital photographs.
+DeltaChat	Network	deltachat/deltachat-desktop		Use email accounts for messaging.
+draw.io	Graphics	jgraph/drawio-desktop		Draw diagrams, flowcharts and network layouts.
+DuckStation	Game	stenzek/duckstation		Run compatible PlayStation games from your own library.
+Dust3D	Graphics	huxingyi/dust3d		Sketch and build 3D models.
+EncryptPad	Office	evpo/EncryptPad		Edit encrypted text documents.
+Endless-Sky	Game	endless-sky/endless-sky		Trade, explore and fly through space.
+ExifCleaner	Utility	szTheory/exifcleaner		Remove metadata from files before sharing.
+Ferdium	Network	ferdium/ferdium-app		Keep messaging and web services together.
+Filmulator	Graphics	CarVac/filmulator-gui		Process raw photographs with film-inspired controls.
+Flameshot	Utility	flameshot-org/flameshot		Capture and annotate screenshots.
+Fluent-Reader	Network	yang991178/fluent-reader		Read and manage RSS feeds.
+FontForge	Graphics	fontforge/fontforge		Design and edit fonts.
+FreeCAD	Graphics	FreeCAD/FreeCAD		Design mechanical parts and 3D models with parametric CAD.
+Friture	AudioVideo	tlecomte/friture		Display real-time audio spectra.
+GDevelop	Development	4ian/GDevelop		Create and test games with an event editor.
+GoldenCheetah	Science	GoldenCheetah/GoldenCheetah		Analyze cycling workouts and training data.
+Guitar	Development	soramimi/Guitar		Review Git history and manage repositories.
+Heroic	Game	Heroic-Games-Launcher/HeroicGamesLauncher		Manage games from several PC game stores.
+Hydrogen	AudioVideo	hydrogen-music/hydrogen		Program drum patterns and sequences.
+ImGo	Graphics	meowtec/imgo		Optimize images to reduce file size.
+ImHex	Development	WerWolv/ImHex		Inspect binary files in a hex editor.
+Jan	Utility	janhq/jan		Run supported language models locally.
+Jitsi-Meet	Network	jitsi/jitsi-meet-electron		Join video meetings.
+Joplin	Office	laurent22/joplin		Organize notes and to-do lists in notebooks.
+KDiskMark	System	JonMagon/KDiskMark		Measure storage performance.
+KeePassXC	Utility	keepassxreboot/keepassxc		Manage passwords in a local database.
+Knowte	Office	digimezzo/knowte		Capture and organize short notes.
+KopiaUI	System	kopia/kopia		Back up and restore files using snapshots.
+KOReader	Office	koreader/koreader		Read e-books and PDF files.
+LeoCAD	Graphics	leozide/leocad		Build virtual models with interlocking bricks.
+Lepton	Development	hackjutsu/Lepton		Organize code snippets and GitHub Gists.
+LibreSprite	Graphics	LibreSprite/LibreSprite		Draw pixel art and animated sprites.
+LocalSend	Utility	localsend/localsend		Share files over the local network.
+Logseq	Office	logseq/logseq		Connect ideas in a journal and knowledge graph.
+LosslessCut	AudioVideo	mifi/lossless-cut		Trim compatible audio and video without re-encoding.
+Mandelbulber	Graphics	buddhi1980/mandelbulber2		Render three-dimensional fractals.
+MarkText	Office	marktext/marktext		Write and preview Markdown.
+Mattermost	Network	mattermost/desktop		Communicate with a team through Mattermost.
+Mayo	Graphics	fougue/mayo		View and convert 3D CAD files.
+MeshLab	Graphics	cnr-isti-vclab/meshlab		Inspect and process 3D meshes.
+mGBA	Game	mgba-emu/mgba		Run Game Boy Advance software.
+MLV-App	AudioVideo	ilia3101/MLV-App		Process Magic Lantern raw video.
+Moonlight	Game	moonlight-stream/moonlight-qt		Stream games from a compatible computer.
+Motrix	Network	agalwood/Motrix		Manage file downloads.
+MPC-Qt	AudioVideo	mpc-qt/mpc-qt		Play local media files and playlists.
+Museeks	AudioVideo	martpie/museeks		Play and organize a local music library.
+MuseScore	AudioVideo	musescore/MuseScore		Write and print sheet music.
+Naev	Game	naev/naev		Explore and trade in a space simulation.
+Notepadqq	Development	notepadqq/notepadqq		Edit text and programming files with tabbed views.
+ONLYOFFICE	Office	ONLYOFFICE/appimage-desktopeditors		Edit documents, presentations and spreadsheets.
+OpenShot	AudioVideo	OpenShot/openshot-qt		Arrange video clips, titles and transitions.
+OrcaSlicer	Graphics	OrcaSlicer/OrcaSlicer		Slice 3D models and preview print paths.
+OwlPlug	AudioVideo	DropSnorz/OwlPlug		Organize audio plugins.
+Padloc	Utility	padloc/padloc		Manage credentials and secure notes.
+PageEdit	Office	Sigil-Ebook/PageEdit		Edit XHTML pages visually.
+PanWriter	Office	mb21/panwriter		Write Markdown and preview formatted pages.
+Papercraft	Graphics	rodrigorc/papercraft		Unfold 3D meshes into paper templates.
+PCSX2	Game	PCSX2/pcsx2		Run compatible PlayStation 2 games from your own library.
+Pencil2D	Graphics	pencil2d/pencil		Draw frame-by-frame animations.
+PhotoFlare	Graphics	PhotoFlare/photoflare		Edit photos and apply filters.
+PlotJuggler	Science	PlotJuggler/PlotJuggler		Plot and explore time series data.
+Plover	Utility	opensteno/plover		Write using a stenographic keyboard.
+Pomotroid	Utility	Splode/pomotroid		Time focused work sessions and breaks.
+PrismLauncher	Game	PrismLauncher/PrismLauncher		Organize game instances and mod packs.
+Pulsar	Development	pulsar-edit/pulsar		Edit code with a customizable text editor.
+QOwnNotes	Office	pbek/QOwnNotes		Manage plain text and Markdown notes.
+Qucs-S	Science	ra3xdh/qucs_s		Design and simulate electronic circuits.
+RawTherapee	Graphics	RawTherapee/RawTherapee		Process raw camera photos.
+RSS-Guard	Network	martinrotter/rssguard		Read and organize news feeds.
+Sabaki	Game	SabakiHQ/Sabaki		Play and review games of Go.
+Shotcut	AudioVideo	mltframework/shotcut		Edit video clips on a timeline.
+Sigil	Office	Sigil-Ebook/Sigil		Edit EPUB e-books.
+SimpleX	Network	simplex-chat/simplex-chat		Exchange messages through SimpleX Chat.
+SMPlayer	AudioVideo	smplayer-dev/smplayer		Play audio and video files.
+SourceGit	Development	sourcegit-org/sourcegit		Manage Git branches, commits and diffs.
+Standard-Notes	Office	standardnotes/app		Write and organize encrypted notes.
+Steam-ROM-Manager	Game	SteamGridDB/steam-rom-manager		Organize game shortcuts in Steam.
+Stellarium	Science	Stellarium/stellarium		Explore the night sky in a virtual planetarium.
+Stretchly	Utility	hovancik/stretchly		Schedule reminders to take breaks.
+SuperTux	Game	SuperTux/supertux		Play a side-scrolling platform game.
+Tabby	Development	Eugeny/tabby		Work with terminal sessions and remote shells.
+TagSpaces	Utility	tagspaces/tagspaces		Browse and organize files using tags.
+TeXstudio	Office	texstudio-org/texstudio		Write and compile LaTeX documents with a TeX installation.
+Thorium-Reader	Office	edrlab/thorium-reader		Read e-books and accessible publications.
+Tiled	Development	mapeditor/tiled		Design tile maps for games.
+TreeSheets	Office	aardappel/treesheets		Organize ideas in a hierarchical spreadsheet.
+Tropy	Science	tropy/tropy		Organize photographs of research materials.
+TurboWarp	Development	TurboWarp/desktop		Create and run block-based projects.
+VNote	Office	vnotex/vnote		Keep Markdown notes and code snippets.
+Widelands	Game	widelands/widelands		Build settlements and manage resources.
+Xournal++	Office	xournalpp/xournalpp		Annotate PDFs and take handwritten notes.
+Zen-Browser	Network	zen-browser/desktop		Browse the web with a vertical tab layout.
+Zettlr	Office	Zettlr/Zettlr		Write Markdown manuscripts and organize references.

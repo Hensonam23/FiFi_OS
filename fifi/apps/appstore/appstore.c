@@ -1,5 +1,5 @@
 /* FiFi App Store — standalone IPC app.
- * Reads the catalog produced by appstore-sync.sh (/fifi-data/apps/catalog.tsv),
+ * Reads the signed catalog bundled with the running image,
  * shows apps grouped/filterable by category with a search bar, and installs a
  * selected app by running appstore-install.sh (which downloads the .AppImage and
  * registers a desktop icon). Progress is read from <name>.status files.
@@ -29,7 +29,6 @@
 #define APP_INSTALLER   "/usr/share/fifi/appstore-install.sh"
 #define APP_UNINSTALLER "/usr/share/fifi/appstore-uninstall.sh"
 #define APP_UPDATE_CHECK "/usr/share/fifi/appstore-update-check.sh"
-#define APP_SYNC        "/usr/share/fifi/appstore-sync.sh"
 #define APP_RUNNER      "/usr/share/fifi/fifi-run"
 
 /* ── Window geometry ─────────────────────────────────────────────────────── */
@@ -168,7 +167,7 @@ static const char *TABS[][2] = {
     {"Science","Science"},{"System","System"},
 };
 #define NTABS ((int)(sizeof(TABS)/sizeof(TABS[0])))
-static int g_tab_x[NTABS], g_tab_w[NTABS];   /* computed at render for click hit-test */
+static int g_tab_x[NTABS], g_tab_y[NTABS], g_tab_w[NTABS];   /* computed at render for click hit-test */
 static int g_instab_x, g_instab_w;           /* right-aligned "Installed" tab */
 
 /* Copy src into dst dropping non-ASCII bytes (the PSF renderer is ASCII-only). */
@@ -182,9 +181,9 @@ static void ascii_copy(char *dst, size_t cap, const char *src) {
     dst[o] = '\0';
 }
 
-static void load_catalog(void) {
+static void read_catalog(const char *path) {
     g_napps = 0;
-    FILE *f = fopen("/fifi-data/apps/catalog.tsv", "r");
+    FILE *f = fopen(path, "r");
     if (!f) return;
     char line[1024];
     while (fgets(line, sizeof line, f) && g_napps < MAX_APPS) {
@@ -209,6 +208,12 @@ static void load_catalog(void) {
     fclose(f);
 }
 
+static void load_catalog(void) {
+    /* Read the catalog from the running, signed image even if the writable
+     * cache is left over from an earlier boot. */
+    read_catalog("/usr/share/fifi/app-catalog.tsv");
+}
+
 static bool ci_contains(const char *hay, const char *needle) {
     if (!*needle) return true;
     for (const char *h = hay; *h; h++) {
@@ -222,7 +227,9 @@ static void rebuild_view(void) {
     g_nview = 0;
     for (int i = 0; i < g_napps; i++) {
         if (g_cat[0] && strcmp(g_apps[i].cat, g_cat) != 0) continue;
-        if (g_slen && !ci_contains(g_apps[i].name, g_search)) continue;
+        if (g_slen && !ci_contains(g_apps[i].name, g_search) &&
+            !ci_contains(g_apps[i].desc, g_search) && !ci_contains(g_apps[i].cat, g_search))
+            continue;
         g_view[g_nview++] = i;
     }
     g_scroll = 0;
@@ -648,7 +655,9 @@ static void uninstall_by_name(int fd, const char *name) {
 
 /* Human-readable source line for an app's install spec. */
 static void detail_source(App *a, char *out, size_t cap) {
-    if (!strncmp(a->repo, "url:", 4)) {
+    if (!strncmp(a->repo, "codeberg:", 9)) {
+        snprintf(out, cap, "Source: codeberg.org/%s", a->repo+9);
+    } else if (!strncmp(a->repo, "url:", 4)) {
         snprintf(out, cap, "Source: direct from the publisher");
     } else if (!strncmp(a->repo, "gitlab:", 7)) {
         char proj[96]; size_t o = 0;
@@ -727,7 +736,21 @@ static void render_detail(uint32_t *fb) {
     draw_str(fb, hint, 0, fy + (FOOT_H - g_glyph_h)/2, C_GREY);
 }
 
-static int list_top(void) { return TITLE_H + SRCH_H + TAB_H; }
+/* Share one layout for drawing, resizing and hit-testing. Keep Installed
+ * in the first row and wrap the other tabs before they overlap it. */
+static int list_top(void) {
+    int tx = PAD_X, ty = TITLE_H + SRCH_H;
+    g_instab_w = 9*9 + 16;
+    g_instab_x = WIN_W - g_instab_w - PAD_X;
+    for (int i=0; i<NTABS; ++i) {
+        int w = (int)strlen(TABS[i][0]) * 9 + 16;
+        int end = ty == TITLE_H + SRCH_H ? g_instab_x - 4 : WIN_W - PAD_X;
+        if (tx + w > end) { tx=PAD_X; ty+=TAB_H; }
+        g_tab_x[i]=tx; g_tab_y[i]=ty; g_tab_w[i]=w;
+        tx += w+4;
+    }
+    return ty + TAB_H;
+}
 static int visible_rows(void) { return (WIN_H - list_top() - FOOT_H) / ITEM_H; }
 static void clamp_scroll(void) {
     int rows = g_installed_mode ? g_nirows : g_nview;
@@ -757,19 +780,15 @@ static void render(uint32_t *fb) {
 
     /* Category tabs + right-aligned Installed tab */
     int ty = TITLE_H + SRCH_H;
-    fill(fb, 0, ty, WIN_W, TAB_H, 0x000e141cu);
-    hline(fb, ty + TAB_H - 1, 0, WIN_W, C_BORDER);
-    int tx = PAD_X;
+    int top = list_top();
+    fill(fb, 0, ty, WIN_W, top-ty, 0x000e141cu);
+    hline(fb, top - 1, 0, WIN_W, C_BORDER);
     for (int i = 0; i < NTABS; i++) {
-        int w = (int)strlen(TABS[i][0]) * 9 + 16;
-        g_tab_x[i] = tx; g_tab_w[i] = w;
+        int tx=g_tab_x[i], y=g_tab_y[i];
         bool sel = !g_installed_mode && strcmp(g_cat, TABS[i][1]) == 0;
-        fill(fb, tx, ty + 3, w, TAB_H - 6, sel ? C_TAB_SEL : C_TAB);
-        draw_str(fb, TABS[i][0], tx + 8, ty + (TAB_H - g_glyph_h)/2, sel ? C_WHITE : C_GREY);
-        tx += w + 4;
+        fill(fb, tx, y + 3, g_tab_w[i], TAB_H - 6, sel ? C_TAB_SEL : C_TAB);
+        draw_str(fb, TABS[i][0], tx + 8, y + (TAB_H - g_glyph_h)/2, sel ? C_WHITE : C_GREY);
     }
-    g_instab_w = 9*9 + 16;                     /* "Installed" */
-    g_instab_x = WIN_W - g_instab_w - PAD_X;
     fill(fb, g_instab_x, ty + 3, g_instab_w, TAB_H - 6,
          g_installed_mode ? C_RUN : 0x00204030u);
     draw_str(fb, "Installed", g_instab_x + 8, ty + (TAB_H - g_glyph_h)/2,
@@ -871,18 +890,18 @@ static void render(uint32_t *fb) {
 
         /* name */
         int nx = PAD_X + ITEM_H + 4;
-        int max_ch = (WIN_W - nx - BTN_W - 24 - 140) / 9;
+        bool category = WIN_W >= 490;
+        int max_ch = (WIN_W - nx - BTN_W - 24 - (category ? 140 : 0)) / 9;
         int nl = (int)strlen(a->name);
         draw_strn(fb, a->name, nl < max_ch ? nl : max_ch, nx, ry + (ITEM_H - g_glyph_h)/2, C_NAME);
         /* category */
-        draw_str(fb, a->cat, WIN_W - BTN_W - 24 - 130, ry + (ITEM_H - g_glyph_h)/2, C_CATTXT);
+        if (category) draw_str(fb, a->cat, WIN_W - BTN_W - 24 - 130, ry + (ITEM_H - g_glyph_h)/2, C_CATTXT);
 
         /* Install button / status */
         int bx = WIN_W - BTN_W - PAD_X, by = ry + 3, bh = ITEM_H - 6;
         const char *lbl; uint32_t bc;
         if (!strcmp(a->status, "done"))            { lbl = "Installed"; bc = C_BTN_DIS; }
-        else if (!strcmp(a->status, "downloading")){ lbl = "..."; bc = C_ACCENT; }
-        else if (!strcmp(a->status, "resolving"))  { lbl = "..."; bc = C_ACCENT; }
+        else if (a->installing)                    { lbl = "..."; bc = C_ACCENT; }
         else if (!strcmp(a->status, "error"))      { lbl = "Retry"; bc = 0x00803030u; }
         else                                       { lbl = "Install"; bc = C_BTN; }
         fill(fb, bx, by, BTN_W, bh, bc);
@@ -896,11 +915,24 @@ static void render(uint32_t *fb) {
     fill(fb, 0, fy, WIN_W, FOOT_H, C_BAR);
     hline(fb, fy, 0, WIN_W, C_BORDER);
     char foot[96];
-    if (g_napps == 0)
-        snprintf(foot, sizeof foot, "  downloading the app catalog...");
-    else
-        snprintf(foot, sizeof foot, "  %d apps%s%s   scroll to browse - click an app for details",
-                 g_nview, g_cat[0] ? " in " : "", g_cat[0] ? g_cat : "");
+    if (!g_napps)
+        snprintf(foot, sizeof foot, "  App catalog unavailable");
+    else if (!g_nview)
+        snprintf(foot, sizeof foot, "  No matches. Esc clears search.");
+    else {
+        int end = g_scroll + vis;
+        if (end > g_nview) end = g_nview;
+        snprintf(foot, sizeof foot, "  %d-%d of %d apps%s", g_scroll+1, end, g_nview,
+                 WIN_W >= 600 ? "     Scroll or drag the bar   |   Click for details" : "");
+        if (vis < g_nview) {
+            int track = vis*ITEM_H;
+            int thumb = track*vis/g_nview;
+            if (thumb<12) thumb=12;
+            int pos = (track-thumb)*g_scroll/(g_nview-vis);
+            fill(fb, WIN_W-10, lt, 10, track, C_TAB);
+            fill(fb, WIN_W-9, lt+pos, 8, thumb, C_ACCENT);
+        }
+    }
     draw_str(fb, foot, 0, fy + (FOOT_H - g_glyph_h)/2, C_GREY);
 }
 
@@ -969,19 +1001,6 @@ int main(void) {
     }
     load_catalog();
     rebuild_view();
-    if (g_napps == 0) {
-        /* first run on a fresh install: no catalog yet — sync it in the
-         * background; the tick below reloads once it lands. */
-        pid_t sp = fork();
-        if (sp == 0) {
-            setsid();
-            int nul = open("/dev/null", O_RDWR);
-            if (nul >= 0) { dup2(nul,0); dup2(nul,1); dup2(nul,2); }
-            execl("/bin/sh", "sh", APP_SYNC, (char*)NULL);
-            _exit(127);
-        }
-    }
-
     uint32_t *fb = malloc(WIN_W*WIN_H*4);
     if (!fb) return 1;
 
@@ -997,9 +1016,10 @@ int main(void) {
 
     uint8_t in_hdr[8]; int in_got = 0;
     uint8_t *in_pld = NULL; uint32_t in_plen = 0, in_pgot = 0;
-    bool dirty = false, running = true, prev_lbtn = false;
+    bool dirty = false, prev_lbtn = false, dragging = false;
+    int drag_offset = 0;
 
-    while (running) {
+    for (;;) {
         uint8_t tbuf[512];
         ssize_t n = recv(sock, tbuf, sizeof tbuf, MSG_DONTWAIT);
         if (n == 0) break;
@@ -1036,7 +1056,6 @@ int main(void) {
                             /* FiFi keyboard sends DEL (0x7F) for Backspace; accept both */
                             if (k == 0x08u || k == 0x7Fu) { if (g_slen > 0) { g_search[--g_slen] = '\0'; schg = true; } }
                             else if (k == 0x1Bu) { if (g_slen) { g_slen = 0; g_search[0] = '\0'; schg = true; } }
-                            else if (k == 'q' && g_slen == 0) { running = false; }
                             else if (k >= 0x20u && k < 0x7Fu && g_slen < (int)sizeof(g_search)-1) {
                                 g_search[g_slen++] = (char)k; g_search[g_slen] = '\0'; schg = true;
                             }
@@ -1051,7 +1070,25 @@ int main(void) {
                             int8_t scroll = (in_plen >= 10) ? (int8_t)in_pld[9] : 0;
                             if (scroll != 0 && g_detail < 0) { g_scroll -= scroll * 2; clamp_scroll(); dirty = true; }
                             bool lbtn = (btns & 1);
-                            if (lbtn && !prev_lbtn && g_detail >= 0) {
+                            if (!lbtn) dragging=false;
+                            if (lbtn && g_detail < 0 && !g_installed_mode &&
+                                (dragging || (!prev_lbtn && mx>=WIN_W-10 && my>=list_top() &&
+                                 my<WIN_H-FOOT_H)) && g_nview>visible_rows()) {
+                                int vis=visible_rows(), track=vis*ITEM_H;
+                                int thumb=track*vis/g_nview;
+                                if (thumb<12) thumb=12;
+                                int travel=track-thumb, max=g_nview-vis;
+                                int y=my-list_top(), pos=travel*g_scroll/max;
+                                if (!dragging) {
+                                    drag_offset=(y>=pos && y<pos+thumb)?y-pos:thumb/2;
+                                    dragging=true;
+                                }
+                                int target=y-drag_offset;
+                                if (target<0) target=0;
+                                if (target>travel) target=travel;
+                                g_scroll=(target*max+travel/2)/travel;
+                                dirty=true;
+                            } else if (lbtn && !prev_lbtn && g_detail >= 0) {
                                 App *da = &g_apps[g_detail];
                                 if (mx >= g_dt_back[0] && mx < g_dt_back[0]+g_dt_back[2] &&
                                     my >= g_dt_back[1] && my < g_dt_back[1]+g_dt_back[3]) {
@@ -1072,17 +1109,18 @@ int main(void) {
                                 }
                             } else if (lbtn && !prev_lbtn) {
                                 int ty = TITLE_H + SRCH_H;
-                                if (my >= ty && my < ty + TAB_H) {
-                                    if (mx >= g_instab_x && mx < g_instab_x + g_instab_w) {
+                                if (my >= ty && my < list_top()) {
+                                    if (my < ty+TAB_H && mx >= g_instab_x && mx < g_instab_x + g_instab_w) {
                                         g_installed_mode = true;
                                         scan_installed(); g_scroll = 0; dirty = true;
                                     } else for (int i = 0; i < NTABS; i++)
-                                        if (mx >= g_tab_x[i] && mx < g_tab_x[i] + g_tab_w[i]) {
+                                        if (my >= g_tab_y[i] && my < g_tab_y[i]+TAB_H &&
+                                            mx >= g_tab_x[i] && mx < g_tab_x[i] + g_tab_w[i]) {
                                             g_installed_mode = false;
                                             snprintf(g_cat, sizeof g_cat, "%s", TABS[i][1]);
                                             rebuild_view(); dirty = true; break;
                                         }
-                                } else if (my >= list_top() && my < WIN_H - FOOT_H) {
+                                } else if (my >= list_top() && my < list_top()+visible_rows()*ITEM_H) {
                                     int r = (my - list_top()) / ITEM_H;
                                     int vi = g_scroll + r;
                                     if (g_installed_mode) {
@@ -1163,10 +1201,6 @@ int main(void) {
         if (++tick >= 66) {
             tick = 0;
             if (g_installed_mode) { scan_installed(); clamp_scroll(); dirty = true; }
-            if (g_napps == 0) {          /* first-run sync finished? */
-                load_catalog();
-                if (g_napps) { rebuild_view(); dirty = true; }
-            }
         }
         if (dirty) { render(fb); send_frame(sock, fb); dirty = false; }
         struct timespec ts = {0, 30000000};  /* 30ms */

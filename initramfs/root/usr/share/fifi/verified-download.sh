@@ -18,7 +18,7 @@ fifi_github_appimage_pairs() {
             value=$0
             sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", value)
             sub(/"$/, "", value)
-            app=(value ~ /\.AppImage$/)
+            app=(tolower(value) ~ /\.appimage$/)
             digest=""
             next
         }
@@ -39,12 +39,21 @@ fifi_github_appimage_pairs() {
 }
 
 fifi_pick_x86_64_pair() {
-    _fifi_pairs="$1"
-    _fifi_pair="$(printf '%s\n' "$_fifi_pairs" |
-        grep -iE 'x86_64|amd64' | head -1)"
-    [ -n "$_fifi_pair" ] || _fifi_pair="$(printf '%s\n' "$_fifi_pairs" |
-        grep -viE 'arm|aarch|i386|i686' | head -1)"
-    printf '%s' "$_fifi_pair"
+    # Look only at the asset filename. Repository names and release paths
+    # can contain architecture strings unrelated to the actual download.
+    printf '%s\n' "$1" | awk -F'|' '
+        NF==2 {
+            n=tolower($1); sub(/^.*\//,"",n)
+            if (n !~ /\.appimage$/ ||
+                n ~ /(arm64|armhf|armv[5-9]|aarch|i[3-6]86|riscv|loongarch|ppc64|linux32|32bit|debug|symbols)/ ||
+                n ~ /(^|[._-])arm([._-]|$)/) next
+            # Some repositories publish preview builds before their latest
+            # release. Avoid downgrading to older architectures or previews.
+            preview=(tolower($1) ~ /[\/._-](beta|alpha|rc[0-9]|canary|nightly|preview)/)
+            score=(!preview)*2 + (n ~ /x86[_-]64|amd64|x64|64bit/)
+            if (!best || score>rank) {best=$0; rank=score}
+        }
+        END {if (best) print best}'
 }
 
 # Resolve the newest x86-64 AppImage published by a Codeberg repository.  Forgejo

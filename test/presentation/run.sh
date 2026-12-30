@@ -74,6 +74,9 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror \
 gcc -std=c11 -O2 -Wall -Wextra -Werror \
     "$ROOT/test/presentation/terminal_damage.c" -o "$TMP/terminal-damage"
 "$TMP/terminal-damage"
+gcc -std=gnu11 -O2 "$ROOT/test/presentation/store.c" \
+    "$ROOT/fifi/platform/linux/vendor/lodepng.c" -o "$TMP/store"
+"$TMP/store" "$ROOT/initramfs/root/usr/share/fifi/app-catalog.tsv"
 gcc -std=c11 -O2 "$ROOT/test/presentation/file_actions.c" -o "$TMP/file-actions"
 "$TMP/file-actions" "$TMP/files"
 gcc "${common[@]}" -Wno-unused-parameter -Wno-misleading-indentation \

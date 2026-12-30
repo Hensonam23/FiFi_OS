@@ -249,4 +249,13 @@ cmp "$ROOT/initramfs/root/usr/share/fifi/app-catalog.tsv" \
 ! awk -F '\t' '$3 ~ /^url:/ {bad=1} END {exit bad}' \
     "$ROOT/initramfs/root/usr/share/fifi/app-catalog.tsv"
 
+echo "[test-download] prefer stable x86-64 AppImages and accept lowercase extensions"
+pair=$(fifi_pick_x86_64_pair "https://example.test/x86_64/editor-aarch64.AppImage|$sha
+https://example.test/download/v1/editor-beta-x64.AppImage|$sha
+https://example.test/download/v1/editor-debug-x64.AppImage|$sha
+https://example.test/download/v1/editor-x64.appimage|$sha")
+test "$pair" = "https://example.test/download/v1/editor-x64.appimage|$sha"
+test -z "$(fifi_pick_x86_64_pair "https://example.test/x86_64/editor-arm64.AppImage|$sha")"
+sed 's/\.AppImage/.appimage/g' "$FIXTURES/github.json" | fifi_github_appimage_pairs |
+    grep -Fq "Test-x86_64.appimage|$sha"
 echo "[test-download] PASS"
