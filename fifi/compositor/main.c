@@ -23,6 +23,7 @@
 #include "mouse.h"
 #include "xwm.h"     /* rootless-XWayland window manager */
 #include "event_handoff.h"
+#include "screenshot.h"
 #include "gpu.h"
 #include "../shared/system_profile.h"
 
@@ -392,10 +393,10 @@ static int fb_open(void) {
 static volatile sig_atomic_t g_want_shot = 0;
 static void take_screenshot(void) { g_want_shot = 1; }
 static void save_screenshot(bool accelerated) {
-    static int s_idx = 0;
-    mkdir("/fifi-data/screenshots", 0755);
-    char path[64];
-    snprintf(path, sizeof(path), "/fifi-data/screenshots/shot%03d.png", ++s_idx);
+    static unsigned s_idx;
+    const char *dir = "/fifi-data/screenshots";
+    mkdir(dir, 0700);
+    char name[32];
     uint32_t w = g_lmfb.width, h = g_lmfb.height;
     uint32_t pitch32 = g_lmfb.pitch / 4;
     const uint32_t *fb = console_backbuf_ptr();
@@ -422,14 +423,12 @@ static void save_screenshot(bool accelerated) {
         free(png);
         return;
     }
-    FILE *f = fopen(path, "wb");
-    if (f) {
-        fwrite(png, 1, png_size, f);
-        fclose(f);
-        fprintf(stderr, "[screenshot] saved %s (%zu bytes)\n", path, png_size);
+    if (screenshot_store(dir, &s_idx, png, png_size, name, sizeof name)) {
+        fprintf(stderr, "[screenshot] saved %s/%s (%zu bytes)\n", dir, name, png_size);
         gui_toast_extern("Screenshot saved", 0x0080c8a0u);
     } else {
-        fprintf(stderr, "[screenshot] cannot open %s\n", path);
+        fprintf(stderr, "[screenshot] could not save image in %s\n", dir);
+        gui_toast_extern("Screenshot could not be saved", 0x00ce5555u);
     }
     free(png);
 }
