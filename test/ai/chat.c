@@ -41,6 +41,20 @@ int main(int argc, char **argv) {
     } else {
         if (getenv("FIFI_TEST_MEMORY")) {
             setenv("FIFI_MEMORY",getenv("FIFI_TEST_MEMORY"),1);
+            assert(!valid_name("../outside.txt") && !valid_name("execute.sh"));
+            msgs_add(ROLE_AI,"first version");
+            assert(document_command("/save report.md"));
+            assert(document_command("/open report.md") && !strcmp(doc_text,"first version"));
+            msgs_add(ROLE_AI,"revision");
+            assert(document_command("/save report.md")); /* no clobber */
+            assert(document_command("/replace") && doc_pending && document_command("n"));
+            assert(document_command("/replace") && document_command("Y") && !doc_text);
+            char data[64];
+            int dir=documents_dir();
+            assert(doc_read(dir,"report.md",data,sizeof data) && !strcmp(data,"revision"));
+            assert(doc_read(dir,"report.md.bak",data,sizeof data) && !strcmp(data,"first version"));
+            assert(!symlinkat("report.md",dir,"link.md") && !doc_read(dir,"link.md",data,sizeof data));
+            close(dir);
             open_chat("new",NULL);
             assert(chat_id[0]);
             char *tid=memory_call("begin",chat_id,NULL,"Remember basil");
@@ -54,6 +68,21 @@ int main(int argc, char **argv) {
             assert(history_command("/private") && !chat_id[0] && !g_nmsgs);
             assert(history_command("/new") && chat_id[0]);
             clear_messages(); g_reply[0]=0; g_reply_len=0;
+            assert(fifi_ui_font_init_blank(&g_font,256,8,16));
+            g_fb=calloc(g_win_w*g_win_h,sizeof(*g_fb));
+            assert(g_fb);
+            render();
+            size_t bytes=HEADER_H*g_win_w*sizeof(*g_fb);
+            uint32_t *header=malloc(bytes);
+            assert(header);
+            memcpy(header,g_fb,bytes);
+            for (int i=0;i<25;i++) msgs_add(ROLE_AI,"test wrapping test wrapping test wrapping test wrapping test wrapping");
+            g_stick=false; g_scroll=50;
+            render();
+            assert(!memcmp(header,g_fb,bytes));
+            clear_messages();
+            free(header); free(g_fb); g_fb=NULL;
+            fifi_ui_font_destroy(&g_font);
             msgs_add(ROLE_NOTE,"local greeting");
         }
         msgs_add(ROLE_USER, "test \"quotes\"\n");

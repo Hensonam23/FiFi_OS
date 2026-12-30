@@ -50,6 +50,7 @@ static char *memory_call(const char *op, const char *id, const char *arg, const 
     return result;
 }
 static void clear_messages(void) {
+    doc_clear();
     while (g_nmsgs) free(g_msgs[--g_nmsgs].text);
     chat_id[0] = turn_id[0] = 0;
     g_scroll = 0;
@@ -109,7 +110,9 @@ static bool history_command(const char *line) {
         return true;
     }
     if (!strcmp(line,"/help"))
-        msgs_add(ROLE_NOTE,"/search QUERY looks up a topic after approval. Include site:example.org to limit results.\n"
+        msgs_add(ROLE_NOTE,"/open NAME.txt attaches a document for editing. /save NAME.txt saves the last reply. "
+                 "/replace needs confirmation. /detach stops including a document. Also supports .md, .csv and .tsv.\n"
+                 "/search QUERY looks up a topic after approval. Include site:example.org to limit results.\n"
                  "/new starts a saved chat. /private starts a temporary one.\n"
                  "/chats lists conversations. /resume ID opens one. /delete removes this one.\n"
                  "/history 20 shows the previous 20 turns. /chats 20 lists older conversations.");

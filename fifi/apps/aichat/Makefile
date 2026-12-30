@@ -3,7 +3,7 @@ CFLAGS  = -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter
 LDFLAGS = -static -s
 TARGET  = fifi-aichat
 
-$(TARGET): aichat.c history.h ../../shared/ipc.h ../../shared/app_ipc.h ../../shared/app_ui.h
+$(TARGET): aichat.c history.h documents.h ../../shared/ipc.h ../../shared/app_ipc.h ../../shared/app_ui.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 	@echo "[aichat] built: $@"
 
