@@ -347,6 +347,7 @@ typedef struct wl_client wl_client_t;
 typedef struct {
     obj_type_t type;
     uint32_t   id;      /* Wayland object ID (1-based) */
+    uint32_t   related; /* next frame callback or pending decoration target */
     void      *data;    /* points into client's object data pool */
 } wl_obj_t;
 
@@ -446,7 +447,7 @@ typedef struct {
     /* Pending frame callback: fired during commit (not on frame request).
      * Firing immediately on frame request causes clients to destroy buffers
      * before we process the commit, breaking the render pipeline. */
-    uint32_t     pending_frame_cb;
+    uint32_t     pending_frame_cb, last_frame_cb;
     /* xdg_popup role */
     bool         is_popup;
     uint32_t     xdg_popup_id;
@@ -470,8 +471,7 @@ typedef struct {
     bool         placed;            /* initial window placement done */
     bool         size_clamped;      /* over-large first commit already nudged smaller */
     int32_t      restore_x, restore_y, restore_w, restore_h;  /* saved windowed geom */
-    /* Pending destroy: set by DESTROY, cleaned up on next COMMIT so Firefox can
-     * receive buffer_release before the surface is gone (fixes tab-close crash). */
+    /* Hidden during teardown, before constraints and role aliases detach. */
     bool         pending_destroy;
     /* Rootless XWayland: this Wayland surface is the content of an X11 window
      * managed by xwm.c. It has no xdg_toplevel (XWayland drives no xdg-shell for
@@ -813,28 +813,34 @@ static wl_obj_t *wl_new_obj(wl_client_t *c, uint32_t id, obj_type_t type, void *
         if (c->objs[i].id == id) {
             /* Properly free old data to prevent double-free and leaks */
             free_obj_data(&c->objs[i]);
-            c->objs[i] = (wl_obj_t){ type, id, data };
+            c->objs[i] = (wl_obj_t){ .type = type, .id = id, .data = data };
             return &c->objs[i];
         }
     }
     /* Reuse a deleted (OBJ_NONE) slot */
     for (int i = 0; i < c->n_objs; i++) {
         if (c->objs[i].type == OBJ_NONE) {
-            c->objs[i] = (wl_obj_t){ type, id, data };
+            c->objs[i] = (wl_obj_t){ .type = type, .id = id, .data = data };
             return &c->objs[i];
         }
     }
     if (c->n_objs >= MAX_OBJS_PER_CLIENT) return NULL;
-    c->objs[c->n_objs] = (wl_obj_t){ type, id, data };
+    c->objs[c->n_objs] = (wl_obj_t){ .type = type, .id = id, .data = data };
     return &c->objs[c->n_objs++];
 }
 
 static void wl_delete_obj(wl_client_t *c, uint32_t id) {
     for (int i = 0; i < c->n_objs; i++) {
-        if (c->objs[i].id == id) {
+        if (c->objs[i].id == id && c->objs[i].type != OBJ_NONE) {
             free_obj_data(&c->objs[i]);
-            c->objs[i].type = OBJ_NONE;
-            c->objs[i].data = NULL;
+            c->objs[i] = (wl_obj_t){0};
+            /* Acknowledge client-allocated IDs exactly once. libwayland can
+             * only recycle the ID after receiving this event. */
+            if (id > 1 && id < 0xff000000u) {
+                int h = wl_begin_msg(c, 1, WL_DISPLAY_DELETE_ID);
+                wl_push_u32(c, id);
+                wl_end_msg(c, h);
+            }
             return;
         }
     }
@@ -867,10 +873,21 @@ static void send_wl_callback_done(wl_client_t *c, uint32_t cb_id, uint32_t seria
     wl_end_msg(c, h);
     /* callback objects are single-use — delete after firing */
     wl_delete_obj(c, cb_id);
-    /* send wl_display::delete_id */
-    int h2 = wl_begin_msg(c, 1, WL_DISPLAY_DELETE_ID);
-    wl_push_u32(c, cb_id);
-    wl_end_msg(c, h2);
+}
+
+/* More than one frame request can be attached before the same commit.
+ * The callback objects themselves form a bounded FIFO in request order. */
+static void finish_frame_callbacks(wl_client_t *c, wl_surface_t *s, bool committed) {
+    uint32_t id = s->pending_frame_cb;
+    s->pending_frame_cb = s->last_frame_cb = 0;
+    while (id) {
+        wl_obj_t *cb = wl_find_obj(c, id);
+        if (!cb || cb->type != OBJ_CALLBACK) break;
+        uint32_t next = cb->related;
+        if (committed) send_wl_callback_done(c, id, g_global_serial++);
+        else wl_delete_obj(c, id);
+        id = next;
+    }
 }
 
 static void send_registry_global(wl_client_t *c, uint32_t reg_id,
@@ -1135,17 +1152,15 @@ static bool ssd_decorated(const wl_surface_t *s) {
 /* Decoration objects can be created BEFORE xdg_surface.get_toplevel links the
  * surface (Electron does this). Track unattached decorations by toplevel id and
  * attach them when the toplevel appears. */
-#define MAX_PENDING_DECO 8
-static struct { uint32_t deco_id, tl_id; } g_pending_deco[MAX_PENDING_DECO];
-static int g_n_pending_deco = 0;
-
 static bool deco_try_attach(wl_client_t *c, uint32_t deco_id, uint32_t tl_id) {
     for (int i = 0; i < c->n_objs; i++) {
         if (c->objs[i].type != OBJ_SURFACE || !c->objs[i].data) continue;
         wl_surface_t *cand = c->objs[i].data;
         if (cand->xdg_toplevel_id != tl_id) continue;
         wl_obj_t *dobj = wl_find_obj(c, deco_id);
-        if (dobj && dobj->type == OBJ_TL_DECO) dobj->data = cand;
+        if (!dobj || dobj->type != OBJ_TL_DECO) return false;
+        dobj->data = cand;
+        dobj->related = 0;
         cand->deco_id = deco_id;
         deco_grant_ssd(c, cand);
         return true;
@@ -1154,11 +1169,10 @@ static bool deco_try_attach(wl_client_t *c, uint32_t deco_id, uint32_t tl_id) {
 }
 
 static void deco_attach_pending(wl_client_t *c, uint32_t tl_id) {
-    for (int i = 0; i < g_n_pending_deco; ) {
-        if (g_pending_deco[i].tl_id == tl_id &&
-            deco_try_attach(c, g_pending_deco[i].deco_id, tl_id)) {
-            g_pending_deco[i] = g_pending_deco[--g_n_pending_deco];
-        } else i++;
+    for (int i = 0; i < c->n_objs; ++i) {
+        wl_obj_t *d = &c->objs[i];
+        if (d->type == OBJ_TL_DECO && d->related == tl_id)
+            deco_try_attach(c, d->id, tl_id);
     }
 }
 
@@ -1386,15 +1400,8 @@ static wl_surface_t *find_surface_by_toplevel(wl_client_t *c, uint32_t id) {
 static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                            const uint8_t *args, uint32_t args_len) {
     wl_obj_t *obj = wl_find_obj(c, obj_id);
-    /* Firefox reconnects and sends ops for objects from previous connections.
-     * If not found in current client, search all other slots (active or zombie). */
-    if (!obj && obj_id != 1) {
-        for (int _zi = 0; _zi < MAX_WL_CLIENTS; _zi++) {
-            if (&g_wl_clients[_zi] == c || g_wl_clients[_zi].n_objs == 0) continue;
-            wl_obj_t *_zo = wl_find_obj(&g_wl_clients[_zi], obj_id);
-            if (_zo) { obj = _zo; break; }
-        }
-    }
+    /* A reconnect starts a fresh namespace. Never dispatch an unknown
+     * ID against a different application's window or buffer. */
     obj_type_t type = obj ? obj->type : (obj_id == 1 ? OBJ_DISPLAY : OBJ_NONE);
 
     /* Per-request trace (off by default; set FIFI_WL_TRACE=1 to enable). Logs every
@@ -1541,11 +1548,11 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             wl_surface_t *s = calloc(1, sizeof(wl_surface_t));
             if (!s) break;
             s->surface_id = sid;
-            wl_new_obj(c, sid, OBJ_SURFACE, s);
+            if (!wl_new_obj(c, sid, OBJ_SURFACE, s)) free(s);
         } else if (opcode == WL_COMPOSITOR_CREATE_REGION && args_len >= 4) {
             uint32_t rid; memcpy(&rid, args, 4);
             wl_region_t *rg = calloc(1, sizeof(wl_region_t));
-            wl_new_obj(c, rid, OBJ_REGION, rg);
+            if (!wl_new_obj(c, rid, OBJ_REGION, rg)) free(rg);
         }
         break;
 
@@ -1588,12 +1595,6 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             if (old!=s->has_opaque || x!=s->op_x || y!=s->op_y ||
                 width!=s->op_w || height!=s->op_h) s->opaque_changed=true;
         } else if (opcode == WL_SURFACE_COMMIT) {
-            /* Tab-close fix: DESTROY set pending_destroy; clean up on commit. */
-            if (s->pending_destroy) {
-                if (s->buffer_id) wl_release_buffer_owned(c, s->buffer_id);
-                wl_delete_obj(c, obj_id);
-                break;
-            }
             /* Copy-at-commit, but ONLY when a new buffer was actually attached.
              * A client may commit without attaching (damage-only / frame-driven);
              * releasing again then would double-release a buffer GDK has already
@@ -1679,23 +1680,39 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             }
             s->damage=(gpu_patch_t){0};
             s->damage_full=false;
-            /* Fire pending frame callback (stored at WL_SURFACE_FRAME time) */
-            if (s->pending_frame_cb) {
-                send_wl_callback_done(c, s->pending_frame_cb, g_global_serial++);
-                s->pending_frame_cb = 0;
-            }
+            finish_frame_callbacks(c, s, true);
             pointer_constraints_refresh();
         } else if (opcode == WL_SURFACE_FRAME && args_len >= 4) {
             uint32_t cb_id; memcpy(&cb_id, args, 4);
-            wl_new_obj(c, cb_id, OBJ_CALLBACK, NULL);
-            /* Store callback — fire it during commit so the client doesn't
-             * free buffers before we've had a chance to process the commit. */
-            if (s) s->pending_frame_cb = cb_id;
+            if (!cb_id || wl_find_obj(c, cb_id) || !wl_new_obj(c, cb_id, OBJ_CALLBACK, NULL))
+                break;
+            wl_obj_t *last = wl_find_obj(c, s->last_frame_cb);
+            if (last && last->type == OBJ_CALLBACK) last->related = cb_id;
+            else s->pending_frame_cb = cb_id;
+            s->last_frame_cb = cb_id;
         } else if (opcode == WL_SURFACE_DESTROY) {
+            /* A destroyed surface cannot commit again. Committed pixels were
+             * already copied and released. Discard uncommitted callbacks. */
             s->mapped = false;
             s->pending_destroy = true;
+            int ci = (int)(c - g_wl_clients);
+            if (g_kbd_ci == ci && g_kbd_sid == obj_id) { g_kbd_ci = -1; g_kbd_sid = 0; }
+            if (g_focus_ci == ci && g_focus_sid == obj_id) { g_focus_ci = -1; g_focus_sid = 0; }
+            if (g_iop_ci == ci && g_iop_sid == obj_id) { g_iop = 0; g_iop_ci = -1; }
             pointer_constraints_refresh();
-            /* Defer delete until next commit so Firefox receives buffer_release first */
+            for (int i = 0; i < c->n_objs; ++i) {
+                wl_obj_t *o = &c->objs[i];
+                if (!o->data) continue;
+                if (o->type == OBJ_SURFACE) {
+                    wl_surface_t *child = o->data;
+                    if (child->parent_surface_id == obj_id) child->parent_surface_id = 0;
+                } else if (o->type == OBJ_LOCKED_POINTER || o->type == OBJ_CONFINED_POINTER) {
+                    pointer_constraint_t *p = o->data;
+                    if (p->surface_id == obj_id) p->surface_id = 0;
+                }
+            }
+            finish_frame_callbacks(c, s, false);
+            wl_delete_obj(c, obj_id);
         }
         break;
     }
@@ -2071,6 +2088,11 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
         } else if (opcode == XDG_SURFACE_ACK_CONFIGURE) {
             /* client acknowledged configure — nothing to do yet */
         } else if (opcode == XDG_SURFACE_DESTROY) {
+            for (int i = 0; i < c->n_objs; ++i) {
+                if (c->objs[i].type != OBJ_SURFACE) continue;
+                wl_surface_t *s = c->objs[i].data;
+                if (s && s->xdg_surface_id == obj_id) s->xdg_surface_id = 0;
+            }
             wl_delete_obj(c, obj_id);
         }
         break;
@@ -2323,18 +2345,14 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             uint32_t deco_id, tl_id;
             memcpy(&deco_id, args,     4);
             memcpy(&tl_id,   args + 4, 4);
-            wl_new_obj(c, deco_id, OBJ_TL_DECO, NULL);
+            wl_obj_t *deco = wl_new_obj(c, deco_id, OBJ_TL_DECO, NULL);
+            if (!deco) break;
             /* FiFi draws a frame by default; clients with their own chrome may
              * request CLIENT mode before their first commit. */
             int dh = wl_begin_msg(c, deco_id, ZXDG_TL_DECO_CONFIGURE);
             wl_push_u32(c, ZXDG_DECO_MODE_SERVER);
             wl_end_msg(c, dh);
-            if (!deco_try_attach(c, deco_id, tl_id) && g_n_pending_deco < MAX_PENDING_DECO) {
-                g_pending_deco[g_n_pending_deco].deco_id = deco_id;
-                g_pending_deco[g_n_pending_deco].tl_id   = tl_id;
-                g_n_pending_deco++;
-                fprintf(stderr, "[wayland] deco pending for toplevel %u\n", tl_id);
-            }
+            if (!deco_try_attach(c, deco_id, tl_id)) deco->related = tl_id;
         } else if (opcode == ZXDG_DECO_MGR_DESTROY) {
             wl_delete_obj(c, obj_id);
         }

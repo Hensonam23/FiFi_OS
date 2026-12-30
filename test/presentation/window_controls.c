@@ -148,6 +148,38 @@ static void buffer_damage_test(void) {
     puts("[wayland] packed popup offsets, stride, merged damage and full fallback PASS");
 }
 
+static void lifecycle_test(void) {
+    wl_client_t *c = &g_wl_clients[6], *other = &g_wl_clients[7];
+    c->active = other->active = true;
+    c->fd = other->fd = -1;
+    wl_new_obj(c, 2, OBJ_COMPOSITOR, NULL);
+    for (uint32_t i = 0; i < 2048; ++i) {
+        uint32_t sid = 100 + 3 * i, a = sid + 1, b = sid + 2;
+        c->send_used = 0;
+        request(c, 2, WL_COMPOSITOR_CREATE_SURFACE, &sid, 1);
+        assert(wl_find_obj(c, sid));
+        request(c, sid, WL_SURFACE_FRAME, &a, 1);
+        request(c, sid, WL_SURFACE_FRAME, &b, 1);
+        if (i % 2 == 0) request(c, sid, WL_SURFACE_COMMIT, NULL, 0);
+        request(c, sid, WL_SURFACE_DESTROY, NULL, 0);
+        assert(!wl_find_obj(c, sid) && !wl_find_obj(c, a) && !wl_find_obj(c, b));
+        assert(event(c, 1, WL_DISPLAY_DELETE_ID, sid));
+        assert(event(c, 1, WL_DISPLAY_DELETE_ID, a) && event(c, 1, WL_DISPLAY_DELETE_ID, b));
+        assert(c->send_used == (i % 2 == 0 ? 60 : 36));
+    }
+    assert(c->n_objs <= 4);
+    wl_surface_t *p = window(c, 77, 1);
+    request(other, 77, WL_SURFACE_DESTROY, NULL, 0);
+    assert(p->mapped && !p->pending_destroy);
+    c->send_used = 0;
+    g_kbd_ci = 6; g_kbd_sid = 77;
+    request(c, 77, WL_SURFACE_DESTROY, NULL, 0);
+    assert(!wl_find_obj(c, 77) && g_kbd_ci == -1);
+    memset(c, 0, sizeof *c);
+    memset(other, 0, sizeof *other);
+    puts("[wayland] 2048 surface lifetimes, callbacks and disconnected object IDs PASS");
+}
+
 static void dialog_test(void) {
     wl_client_t *c = &g_wl_clients[5];
     c->active = true; c->fd = -1;
@@ -179,6 +211,7 @@ static void dialog_test(void) {
 }
 
 int main(void) {
+    lifecycle_test();
     dialog_test();
     buffer_damage_test();
     g_w = 1920; g_h = 1080;
