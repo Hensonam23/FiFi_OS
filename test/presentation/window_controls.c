@@ -220,11 +220,20 @@ int main(void) {
     wl_new_obj(office, 100, OBJ_SURFACE, content);
     wl_new_obj(office, 10, OBJ_KDE_DECO_MGR, NULL);
     uint32_t create[] = { 50, main->surface_id };
+    /* Writer requests maximize BEFORE creating its KDE decoration. The
+     * titlebar must have its own row even on that first maximized frame. */
+    request(office, main->xdg_toplevel_id, XDG_TOPLEVEL_SET_MAXIMIZED, NULL, 0);
+    assert(main->y == 76 && main->h == 956 && !main->ssd);
     request(office, 10, 0, create, 2);
+    assert(main->y == 76 + SSD_TITLE_H && main->y + main->h == 1032);
     assert(main->ssd && event(office, 50, 0, 2));
     uint32_t server = 2, client = 1;
     request(office, 50, 1, &client, 1);
     assert(!main->ssd && event(office, 50, 0, 1));
+    assert(main->y == 76 && main->h == 956);
+    request(office, 50, 1, &server, 1);
+    assert(main->y == 76 + SSD_TITLE_H && main->y + main->h == 1032);
+    request(office, main->xdg_toplevel_id, XDG_TOPLEVEL_UNSET_MAXIMIZED, NULL, 0);
     request(office, 50, 1, &server, 1);
     assert(main->ssd && main->w == 1000 && main->h == 600);
     assert(!web->ssd && ssd_decorated(main));

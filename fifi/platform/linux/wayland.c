@@ -2309,10 +2309,15 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             /* Match the manager's advertised Server default. GTK LibreOffice
              * relies on it and has no client-side window buttons to fall back
              * to. Firefox can still explicitly request Client mode below. */
+            bool reserve_title = s && !s->ssd;
             if (s) s->ssd = true;
             int mh = wl_begin_msg(c, kdeco_id, 0 /* mode */);
             wl_push_u32(c, 2 /* Server */);
             wl_end_msg(c, mh);
+            /* Writer can maximize before requesting a frame. Its previous
+             * configure used the entire work area, including our titlebar. */
+            if (reserve_title && s->xdg_toplevel_id && s->maximized)
+                wl_configure_maximized(c, s);
             wl_client_flush(c);
         }
         break;
@@ -2327,10 +2332,17 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             int mh = wl_begin_msg(c, obj_id, 0 /* mode */);
             wl_push_u32(c, mode);
             wl_end_msg(c, mh);
-            if (ks && ks->xdg_toplevel_id) send_xdg_surface_configure(c, ks);
+            if (ks && ks->xdg_toplevel_id) {
+                if (ks->maximized && !ks->fullscreen) wl_configure_maximized(c, ks);
+                else send_xdg_surface_configure(c, ks);
+            }
             wl_client_flush(c);
         } else if (opcode == 0 /* release */) {
-            if (ks) ks->ssd = false;
+            if (ks && ks->ssd) {
+                ks->ssd = false;
+                if (ks->xdg_toplevel_id && ks->maximized && !ks->pending_destroy)
+                    wl_configure_maximized(c, ks);
+            }
             wl_delete_obj(c, obj_id);
         }
         break;

@@ -2,8 +2,9 @@
 
 Updated December 30, 2026. The Lenovo Legion test laptop runs at
 2560x1600, 240 Hz. The V1.050 image had a compositor labeled V1.044.
-V1.051 reads the booted version and checks the actual packaged binary
-against the manifest before signing or publishing.
+V1.051 reads the booted version and checks the packaged binary against
+the manifest before signing or publishing. Both labels matched V1.057
+on the upgraded laptop. The system reported 17 passing health checks.
 
 ## Reports to revisit
 
@@ -15,14 +16,19 @@ against the manifest before signing or publishing.
   The former live community index had wider coverage without the current
   download checks. Release metadata resolved for the 123 GitHub entries
   and LibreWolf on Codeberg. LocalSend and QOwnNotes passed isolated
-  installation checks. Verify launches and upgrades across categories.
+  installation checks. The V1.057 laptop showed 124 entries. Typing
+  a lowercase q filtered the list and kept the window open. Verify
+  launches and upgrades across categories.
 - **Screenshot numbering.** V1.055 reserves a fresh name on disk and
   reports failed writes. The regression test restarts the counter with
   an earlier image and a conflicting symlink in place.
 - **AI Chat titlebar overlaps the first row.** The new client reserves the
   compositor title strip and redraws its header after scrolling messages.
-  A rendering test covers the header. Verify restored, maximized and narrow
-  windows plus long streamed replies in the installed desktop.
+  The V1.057 laptop displayed the entire header in floating and maximized
+  windows with a temporary profile. Check narrow windows and long replies.
+- **Office window buttons.** A trace on V1.057 showed Writer maximizing
+  before it requested its titlebar. V1.059 recalculates the work area on
+  late decoration requests. Retest the order with additional GTK apps.
 - **Display blanks over muted video.** See [playback evidence](BROWSER_VALIDATION.md).
   Check playback past five minutes, then pause and minimize separately. Confirm
   the timeout resumes and a manual lock stays locked. Check animation-heavy
