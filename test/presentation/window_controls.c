@@ -6,8 +6,9 @@
 
 bool gpu_active(void) { return false; }
 void console_gpu_flush_layer(void) {}
-void gpu_draw_pixels(uintptr_t key, uint64_t serial, const uint32_t *pixels,
-                     int w, int h, int x, int y, bool opaque) {
+void gpu_draw_patched(uintptr_t key, uint64_t serial, const uint32_t *pixels,
+                     int w, int h, int x, int y, bool opaque, gpu_patch_t patch) {
+    (void)patch;
     (void)key; (void)serial; (void)pixels; (void)w; (void)h; (void)x; (void)y; (void)opaque;
 }
 static int painted_x, painted_y;
@@ -96,7 +97,53 @@ static void click(int x, int y) {
     wayland_send_mouse(x, y, 0, 0, 0, 0, 0);
 }
 
+static void buffer_damage_test(void) {
+    wl_client_t *c=&g_wl_clients[3];
+    c->active=true;
+    wl_surface_t *win=calloc(1,sizeof *win);
+    assert(win);
+    win->surface_id=14;
+    wl_new_obj(c,14,OBJ_SURFACE,win);
+    wl_shm_buf_t *pool=calloc(1,sizeof *pool);
+    assert(pool);
+    track_buf(pool);
+    pool->fd=memfd_create("shm-test",MFD_CLOEXEC);
+    pool->size=8192;
+    assert(pool->fd>=0 && !ftruncate(pool->fd,pool->size));
+    wl_new_obj(c,13,OBJ_SHM_POOL,pool);
+    uint32_t pixels[15]={1,2,3,4,0,5,6,7,8,0,9,10,11,12,0};
+    assert(pwrite(pool->fd,pixels,sizeof pixels,4108)==sizeof pixels);
+    request(c,13,WL_SHM_POOL_CREATE_BUFFER,(uint32_t[]){15,4108,4,3,20,0},6);
+    uint32_t attach[]={15,0,0};
+    request(c,14,WL_SURFACE_ATTACH,attach,3);
+    request(c,14,WL_SURFACE_DAMAGE_BUFFER,(uint32_t[]){1,1,1,1},4);
+    request(c,14,WL_SURFACE_COMMIT,NULL,0);
+    assert(win->own_pix && win->own_pix[11]==12 && win->own_pix[4]==5 && !win->patch.base);
+    uint64_t base=win->content_serial;
+    for(int i=0;i<15;i++) pixels[i]+=100;
+    assert(pwrite(pool->fd,pixels,sizeof pixels,4108)==sizeof pixels);
+    request(c,14,WL_SURFACE_DAMAGE_BUFFER,(uint32_t[]){1,1,1,1},4);
+    request(c,14,WL_SURFACE_DAMAGE,(uint32_t[]){2,1,1,1},4);
+    request(c,14,WL_SURFACE_ATTACH,attach,3);
+    request(c,14,WL_SURFACE_COMMIT,NULL,0);
+    assert(win->patch.base==base && win->patch.w==2 && win->patch.h==1);
+    assert(win->own_pix[4]==5 && win->own_pix[5]==106 && win->own_pix[6]==107 && win->own_pix[7]==8);
+    request(c,14,WL_SURFACE_ATTACH,attach,3);
+    request(c,14,WL_SURFACE_DAMAGE_BUFFER,(uint32_t[]){2,1,INT_MAX,INT_MAX},4);
+    request(c,14,WL_SURFACE_COMMIT,NULL,0);
+    assert(win->patch.w==2 && win->patch.h==2 && win->own_pix[11]==112);
+    request(c,14,WL_SURFACE_ATTACH,attach,3);
+    request(c,14,WL_SURFACE_SET_BUFFER_SCALE,(uint32_t[]){2},1);
+    request(c,14,WL_SURFACE_DAMAGE,(uint32_t[]){1,1,1,1},4);
+    request(c,14,WL_SURFACE_COMMIT,NULL,0);
+    assert(!win->patch.base && win->own_pix[0]==101);
+    wl_delete_obj(c,15); wl_delete_obj(c,13); wl_delete_obj(c,14);
+    memset(c,0,sizeof *c);
+    puts("[wayland] packed popup offsets, stride, merged damage and full fallback PASS");
+}
+
 int main(void) {
+    buffer_damage_test();
     g_w = 1920; g_h = 1080;
     wl_client_t *office = &g_wl_clients[0], *browser = &g_wl_clients[1];
     office->active = browser->active = true;

@@ -48,6 +48,9 @@ int main(void) {
     gpu_draw_patched(1, 3, window, 2, 2, 4, 4, false, (gpu_patch_t){2, 1, 1, 1, 1});
     assert(gpu_read_rgba(rgba)); pixel(rgba, 4, 4, 255, 255, 0);
     pixel(rgba, 5, 5, 255, 0, 0);
+    /* A newer patch can arrive before its base was drawn. */
+    gpu_draw_patched(1, 5, window, 2, 2, 4, 4, false, (gpu_patch_t){4, 1, 1, 1, 1});
+    assert(gpu_read_rgba(rgba)); pixel(rgba, 4, 4, 0, 255, 0);
     /* XRGB alpha is ignored even if its byte is zero. */
     uint32_t xrgb = 0x0000ff00;
     gpu_draw_pixels(3, 1, &xrgb, 1, 1, 7, 7, true);

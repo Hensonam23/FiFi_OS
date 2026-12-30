@@ -354,6 +354,7 @@ typedef struct {
 typedef struct {
     void    *data;      /* mmap'd shm area (or mmap'd LINEAR dmabuf) */
     size_t   size;
+    size_t   map_skip; /* SHM buffers can start inside a page */
     int32_t  width, height, stride;
     uint32_t format;
     int      fd;
@@ -417,6 +418,9 @@ typedef struct {
     int32_t      own_w, own_h;/* dimensions of the owned copy */
     uint64_t     content_serial; /* changes whenever committed pixels are copied */
     uint32_t     last_frame_ms, motion_start_ms;
+    gpu_patch_t  damage, patch;
+    uint32_t     pixel_format;
+    bool         scaled, transformed, damage_full, opaque_changed;
     int32_t      x, y;        /* position on screen */
     int32_t      w, h;
     char         title[128];
@@ -640,7 +644,10 @@ static void free_obj_data(wl_obj_t *o) {
         }
         /* Free exactly once: only if still in the live-set. */
         if (untrack_buf(b)) {
-            if (b->data && b->size) { munmap(b->data, b->size); b->data = NULL; }
+            if (b->data && b->size) {
+                munmap((char *)b->data - b->map_skip, b->size + b->map_skip);
+                b->data = NULL;
+            }
             if (b->fd >= 0) { close(b->fd); b->fd = -1; }
             free(b);
         }
@@ -678,16 +685,37 @@ static void note_frame(wl_surface_t *s, uint32_t now) {
     s->last_frame_ms = now;
 }
 
+/* Merge the rectangles for one commit, preserving the packed copy outside
+ * this area. Without an exact mapping to buffer pixels, take a full copy. */
+static void surface_damage(wl_surface_t *s, const uint8_t *args) {
+    int32_t r[4];
+    memcpy(r,args,sizeof r);
+    if (r[2]<=0 || r[3]<=0) { s->damage_full=true; return; }
+    int64_t right=(int64_t)r[0]+r[2], bottom=(int64_t)r[1]+r[3];
+    if (right<=0 || bottom<=0) return;
+    if (right>INT_MAX) right=INT_MAX;
+    if (bottom>INT_MAX) bottom=INT_MAX;
+    int left=r[0]<0?0:r[0], top=r[1]<0?0:r[1];
+    gpu_patch_t d=s->damage;
+    if (d.w) {
+        if (d.x<left) left=d.x;
+        if (d.y<top) top=d.y;
+        if (d.x+d.w>right) right=d.x+d.w;
+        if (d.y+d.h>bottom) bottom=d.y+d.h;
+    }
+    s->damage=(gpu_patch_t){0,left,top,(int)(right-left),(int)(bottom-top)};
+}
+
 /* Copy a client SHM buffer's pixels into the surface's own packed copy.
  * Handles row stride and bounds the read to the actual mapped size so a
  * smaller/short buffer can never cause an out-of-bounds read. */
 static void surface_copy_buffer(wl_surface_t *s, wl_shm_buf_t *b) {
     if (!b || !b->data || b->width <= 0 || b->height <= 0) return;
     int64_t w = b->width, h = b->height;
-    int64_t stride_px = b->stride > 0 ? b->stride / 4 : w;
-    if (stride_px < w) stride_px = w;
+    size_t stride=b->stride>0?(size_t)b->stride:(size_t)w*4;
+    if (stride < (size_t)w*4) return;
     if (b->size) {                              /* never read past the mmap */
-        int64_t max_rows = (int64_t)(b->size / (size_t)(stride_px * 4));
+        int64_t max_rows = (int64_t)(b->size / stride);
         if (h > max_rows) h = max_rows;
     }
     if (h <= 0) return;
@@ -704,9 +732,22 @@ static void surface_copy_buffer(wl_surface_t *s, wl_shm_buf_t *b) {
         struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
         ioctl(b->fd, DMA_BUF_IOCTL_SYNC, &sync);
     }
-    const uint32_t *src = (const uint32_t *)b->data;
-    for (int64_t row = 0; row < h; row++)
-        memcpy(s->own_pix + row * w, src + row * stride_px, (size_t)(w * 4));
+    gpu_patch_t rect=s->damage;
+    if (!s->mapped || !s->content_serial || s->damage_full || s->scaled ||
+        s->transformed || s->opaque_changed || s->pixel_format!=b->format ||
+        s->own_w!=w || s->own_h!=h || !rect.w || rect.x>=w || rect.y>=h) {
+        rect=(gpu_patch_t){0,0,0,(int)w,(int)h};
+    } else {
+        rect.base=s->content_serial;
+        if (rect.x+rect.w>w) rect.w=(int)w-rect.x;
+        if (rect.y+rect.h>h) rect.h=(int)h-rect.y;
+    }
+    const unsigned char *src=b->data;
+    for (int row=rect.y; row<rect.y+rect.h; ++row)
+        memcpy(s->own_pix+row*w+rect.x, src+row*stride+rect.x*4u, (size_t)rect.w*4);
+    s->patch=rect;
+    s->pixel_format=b->format;
+    s->opaque_changed=false;
     if (b->is_dmabuf && b->fd >= 0) {
         struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
         ioctl(b->fd, DMA_BUF_IOCTL_SYNC, &sync);
@@ -1479,7 +1520,18 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
             memcpy(&s->buffer_id, args, 4);
             s->has_new_buffer = true;  /* consume + release exactly once on next commit */
             /* dx, dy at args+4 and args+8 — ignore for now */
+        } else if ((opcode == WL_SURFACE_DAMAGE || opcode == WL_SURFACE_DAMAGE_BUFFER) && args_len >= 16) {
+            surface_damage(s,args);
+        } else if ((opcode == WL_SURFACE_SET_BUFFER_SCALE || opcode == WL_SURFACE_SET_BUFFER_TRANSFORM) && args_len>=4) {
+            int32_t value;
+            memcpy(&value,args,4);
+            bool *flag=opcode==WL_SURFACE_SET_BUFFER_SCALE ? &s->scaled : &s->transformed;
+            bool changed=value!=(opcode==WL_SURFACE_SET_BUFFER_SCALE ? 1 : 0);
+            if (*flag!=changed) s->damage_full=true;
+            *flag=changed;
         } else if (opcode == WL_SURFACE_SET_OPAQUE_RGN && args_len >= 4) {
+            bool old=s->has_opaque;
+            int x=s->op_x, y=s->op_y, width=s->op_w, height=s->op_h;
             /* arg = wl_region id, or 0 to clear. Copy the region's union bbox so
              * the blit can treat those pixels as opaque (see has_opaque). */
             uint32_t rid; memcpy(&rid, args, 4);
@@ -1496,6 +1548,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                     s->has_opaque = false;
                 }
             }
+            if (old!=s->has_opaque || x!=s->op_x || y!=s->op_y ||
+                width!=s->op_w || height!=s->op_h) s->opaque_changed=true;
         } else if (opcode == WL_SURFACE_COMMIT) {
             /* Tab-close fix: DESTROY set pending_destroy; clean up on commit. */
             if (s->pending_destroy) {
@@ -1530,6 +1584,11 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                             int32_t oy0 = s->op_y < 0 ? 0 : s->op_y;
                             int32_t ox1 = s->op_x + s->op_w; if (ox1 > s->own_w) ox1 = s->own_w;
                             int32_t oy1 = s->op_y + s->op_h; if (oy1 > s->own_h) oy1 = s->own_h;
+                            gpu_patch_t p=s->patch;
+                            if (ox0<p.x) ox0=p.x;
+                            if (oy0<p.y) oy0=p.y;
+                            if (ox1>p.x+p.w) ox1=p.x+p.w;
+                            if (oy1>p.y+p.h) oy1=p.y+p.h;
                             for (int32_t ry = oy0; ry < oy1; ry++) {
                                 uint32_t *row = s->own_pix + (int64_t)ry * s->own_w;
                                 for (int32_t rx = ox0; rx < ox1; rx++)
@@ -1580,6 +1639,8 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                     s->mapped = false;  /* NULL attach = unmap */
                 }
             }
+            s->damage=(gpu_patch_t){0};
+            s->damage_full=false;
             /* Fire pending frame callback (stored at WL_SURFACE_FRAME time) */
             if (s->pending_frame_cb) {
                 send_wl_callback_done(c, s->pending_frame_cb, g_global_serial++);
@@ -1660,10 +1721,15 @@ static void wl_handle_msg(wl_client_t *c, uint32_t obj_id, uint16_t opcode,
                 (int64_t)stride >= (int64_t)w * 4 &&
                 offset >= 0 && need > 0 &&
                 (int64_t)offset + need <= (int64_t)pool->size) {
-                void *mapped = mmap(NULL, (size_t)need,
-                                    PROT_READ, MAP_SHARED, pool->fd, offset);
+                /* An X11/Wayland popup may share a pool with other buffers.
+                 * mmap offsets must be page-aligned even when the client
+                 * places the buffer directly after an odd-sized image. */
+                size_t skip=(size_t)offset % (size_t)getpagesize();
+                void *mapped = mmap(NULL, (size_t)need + skip,
+                                    PROT_READ, MAP_SHARED, pool->fd, offset - skip);
                 if (mapped != MAP_FAILED) {
-                    buf->data = mapped;
+                    buf->map_skip = skip;
+                    buf->data = (char *)mapped + skip;
                     buf->size = (size_t)need;
                 }
             }
@@ -4345,8 +4411,8 @@ static void blit_one_surface(int ci, wl_surface_t *s) {
                                    uint64_t w, uint64_t h);
     if (gpu_active()) {
         console_gpu_flush_layer();
-        gpu_draw_pixels((uintptr_t)s, s->content_serial, s->own_pix,
-                         s->own_w, s->own_h, bx, by, s->force_opaque);
+        gpu_draw_patched((uintptr_t)s, s->content_serial, s->own_pix,
+                         s->own_w, s->own_h, bx, by, s->force_opaque, s->patch);
     } else if (s->force_opaque) {
         /* X11 (XWayland) surface: alpha is garbage, so a plain opaque copy —
          * blending it would make the whole X screen see-through. */
