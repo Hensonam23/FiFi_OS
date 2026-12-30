@@ -193,6 +193,7 @@ grep -q 'cannot measure CPU load' "$FAKE_REQUEST"
 run_session <<< $'/permissions confirm\ndeep dive into this OS\nN\n/exit'
 grep -q 'AI wants to run: fifi-health' "$TMP/session"
 grep -q 'declined by user' "$TMP/session"
+[[ ! -e "$FAKE_CALLS" ]]
 cat > "$TMP/search" <<'SH'
 #!/bin/sh
 cat > "$SEARCH_QUERY"
@@ -218,12 +219,31 @@ grep -q 'response was incomplete' "$TMP/session"
 grep -q 'No more commands allowed' "$FAKE_REQUEST"
 python3 -c 'import json,sys; assert "RUN:" not in json.load(open(sys.argv[1]))["grammar"]' "$FAKE_REQUEST"
 fixture 1 'RUN: echo should-not-execute'
-fixture 2 'DONE: declined inspection'
+fixture 2 'DONE: invented success'
 run_session <<< $'/permissions confirm\ninspect\nN\n/last\n/exit'
 grep -q 'Run it?' "$TMP/session"
 grep -q 'declined by user' "$TMP/session"
+grep -q 'FiFi> Command canceled' "$TMP/session"
+[[ "$(cat "$FAKE_CALLS")" = 1 ]]
+! grep -q 'invented success' "$TMP/session"
+if [[ -n ${FIFI_TEST_MEMORY:-} ]]; then
+    mkdir -m 700 "$TMP/cancel-home"
+    HOME="$TMP/cancel-home" FIFI_MEMORY="$FIFI_TEST_MEMORY" run_session <<< $'/permissions confirm\ninspect\nN\n/history\n/retry\n/exit'
+    [[ "$(grep -c 'FiFi> Command canceled' "$TMP/session")" = 2 ]]
+    ! grep -q 'interrupted' "$TMP/session"
+    grep -q 'No failed reply to retry' "$TMP/session"
+    [[ "$(cat "$FAKE_CALLS")" = 1 ]]
+fi
 run_session <<< $'/permissions chat\ninspect\n/exit'
 grep -q 'It was not run' "$TMP/session"
+[[ "$(cat "$FAKE_CALLS")" = 1 ]]
+fixture 1 "RUN: printf bad > '$TMP/invalid-file'; echo hello ;; extra"
+run_session <<< $'/permissions auto\nY\ninspect\n/exit'
+grep -q 'invalid shell syntax' "$TMP/session"
+[[ ! -e "$TMP/invalid-file" && "$(cat "$FAKE_CALLS")" = 1 ]]
+fixture 1 'RUN: reboot'
+run_session <<< $'inspect\nN\n/exit'
+grep -q 'refused by user' "$TMP/session"
 [[ "$(cat "$FAKE_CALLS")" = 1 ]]
 cat > "$TMP/broker-runner" <<'MOCK'
 #!/bin/sh
@@ -241,6 +261,8 @@ grep -q 'Access denied' "$TMP/session"
 grep -q 'scan complete' "$TMP/session"
 FIFI_AGENT_EXEC="$TMP/broker-runner" run_session <<< $'scan\nY\nN\n/exit'
 grep -q 'declined by user' "$TMP/session"
+grep -q 'Retry canceled' "$TMP/session"
+[[ "$(cat "$FAKE_CALLS")" = 1 ]]
 if grep -q 'scan complete' "$TMP/session"; then exit 1; fi
 echo '[agent-session-test] permission changes, broker approval and retry without replay PASS'
 

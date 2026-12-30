@@ -308,7 +308,10 @@ uses heuristics. Review proposed commands with
 web results cannot approve a command. The agent can offer a supported system
 action after a denied Wi-Fi scan. It has no general root access. `/last`
 shows recent command output and `/retry` retries a failed reply. After an
-action the retry asks only for an explanation.
+action the retry asks only for an explanation. Declining a command or its
+retry ends that turn immediately. The terminal records the cancellation
+itself. It also checks the syntax of proposed shell commands before offering
+to run them. A syntactically valid command can still damage files.
 
 ### Model updates
 

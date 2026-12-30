@@ -160,6 +160,33 @@ load_chat() {
         printf '%s\n' "$loaded" | tail -n 4
     else echo; fi
 }
+# The terminal also completes turns itself when a proposed action stops.
+# Never ask the model to describe results of a command that did not run.
+finish_turn() {
+    answer=$1
+    if [ -n "$turn_id" ]; then
+        stored_answer=$answer
+        if [ -n "$sources" ]; then stored_answer="$answer
+
+$sources"; fi
+        printf '%s' "$stored_answer" | "$MEMORY" finish "$turn_id" ||
+            echo 'Reply not saved. Check local history space and permissions.'
+        turn_id=""
+    fi
+    turn="${goal}${evidence}Assistant: DONE: $answer
+"
+    history="$history$turn"
+    if [ "${#history}" -gt 3800 ]; then history="$previous$turn"; fi
+    if [ "${#history}" -gt 3800 ]; then history="$turn"; fi
+    if [ "${#history}" -gt 5000 ]; then
+        history="" turn=""
+        if [ -n "$chat_id" ] && loaded=$("$MEMORY" context "$chat_id"); then
+            history="$loaded
+"
+        fi
+    fi
+    previous=$turn
+}
 clear_turns
 chat_id=""
 if [ -x "$MEMORY" ] && selected=$("$MEMORY" latest "$client") && load_chat "$selected"; then :
@@ -331,7 +358,17 @@ $web
                     summarize=yes
                     continue
                 fi
+                # Parse with the same shell as the command runner. This catches
+                # malformed model output even in auto mode, without running it.
+                if ! /bin/sh -n -c "$cmd" </dev/null 2>/dev/null; then
+                    last='OUTPUT: [invalid shell syntax - command not run]'
+                    answer='The proposed command had invalid shell syntax. It did not run.'
+                    printf 'FiFi> %s\n' "$answer"
+                    finish_turn "$answer"
+                    break
+                fi
                 last_cmd=$cmd
+                retried=no
                 if [ "$restored" = yes ]; then
                     last=$(MODE=confirm run_cmd "$cmd") || last="OUTPUT: [runner failed]"
                 else
@@ -340,11 +377,20 @@ $web
                 if printf '%s\n' "$last" | grep -qiE 'permission denied|operation not permitted|requires root' &&
                    retry=$(broker_retry "$cmd"); then
                     echo '  Access denied. FiFi can retry through its system service with your approval.'
+                    retried=yes
                     cmd=$retry
                     last=$(MODE=confirm run_cmd "$cmd") || last="OUTPUT: [runner failed]"
                 fi
                 case "$last" in
-                    'OUTPUT: [declined'*|'OUTPUT: [refused'*) summarize=yes;;
+                    'OUTPUT: [declined by user - command not run]'|'OUTPUT: [refused by user - command not run]')
+                        if [ "$retried" = yes ]; then
+                            answer='Retry canceled. The original command was denied access.'
+                        else
+                            answer='Command canceled. The proposed command did not run.'
+                        fi
+                        printf '  %s\nFiFi> %s\n' "$last" "$answer"
+                        finish_turn "$answer"
+                        break;;
                 esac
                 health=0 kernel=0
                 case "$cmd" in fifi-health|/usr/bin/fifi-health) health=1;; dmesg*) kernel=1;; esac
@@ -378,30 +424,9 @@ $obs
                     DONE:*) answer=${directive#DONE: };;
                     *) answer=$reply;;
                 esac
-                if [ -n "$turn_id" ]; then
-                    stored_answer=$answer
-                    if [ -n "$sources" ]; then stored_answer="$answer
-
-$sources"; fi
-                    printf '%s' "$stored_answer" | "$MEMORY" finish "$turn_id" ||
-                        echo 'Reply not saved. Check local history space and permissions.'
-                    turn_id=""
-                fi
                 # The resident server already displayed the answer as it arrived.
                 [ -n "$SERVER" ] || printf 'FiFi> %s\n' "$answer"
-                turn="${goal}${evidence}Assistant: DONE: $answer
-"
-                history="$history$turn"
-                if [ "${#history}" -gt 3800 ]; then history="$previous$turn"; fi
-                if [ "${#history}" -gt 3800 ]; then history="$turn"; fi
-                if [ "${#history}" -gt 5000 ]; then
-                    history="" turn=""
-                    if [ -n "$chat_id" ] && loaded=$("$MEMORY" context "$chat_id"); then
-                        history="$loaded
-"
-                    fi
-                fi
-                previous=$turn
+                finish_turn "$answer"
                 break;;
         esac
     done
