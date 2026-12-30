@@ -30,7 +30,7 @@ jobs:
           pacman -Syu --noconfirm
           pacman -S --needed --noconfirm \
             apparmor bc busybox cpio dosfstools e2fsprogs efibootmgr elfutils git grub libinput \
-            libdrm libglvnd mesa \
+            libdrm libglvnd mesa sqlite zlib libxml2 curl \
             libpng libjpeg-turbo ffmpeg fontconfig ttf-dejavu tzdata \
             pipewire pipewire-audio pipewire-pulse alsa-utils \
             dbus bluez bluez-utils dropbear iproute2 iputils dhcpcd nftables \

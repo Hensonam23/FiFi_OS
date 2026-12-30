@@ -39,6 +39,23 @@ int main(int argc, char **argv) {
         live("What is a frame rate? Explain in one short sentence.");
         live("In one sentence, how do I measure it?");
     } else {
+        if (getenv("FIFI_TEST_MEMORY")) {
+            setenv("FIFI_MEMORY",getenv("FIFI_TEST_MEMORY"),1);
+            open_chat("new",NULL);
+            assert(chat_id[0]);
+            char *tid=memory_call("begin",chat_id,NULL,"Remember basil");
+            assert(tid);
+            snprintf(turn_id,sizeof turn_id,"%s",tid);
+            free(tid);
+            strcpy(g_reply,"green"); g_reply_len=5;
+            checkpoint(false);
+            open_chat("latest",NULL);
+            assert(g_nmsgs==3 && strstr(g_msgs[2].text,"Interrupted"));
+            assert(history_command("/private") && !chat_id[0] && !g_nmsgs);
+            assert(history_command("/new") && chat_id[0]);
+            clear_messages(); g_reply[0]=0; g_reply_len=0;
+            msgs_add(ROLE_NOTE,"local greeting");
+        }
         msgs_add(ROLE_USER, "test \"quotes\"\n");
         FILE *fp = tmpfile();
         assert(fp && write_request(fp));

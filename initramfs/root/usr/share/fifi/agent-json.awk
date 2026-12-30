@@ -43,6 +43,15 @@ mode=="stream" {
         printf "%s",out
         fflush()
         shown=length(reply)
+        # Pass only display text on stdin. Never checkpoint a RUN proposal.
+        if (turn ~ /^[1-9][0-9]*$/ && ENVIRON["FIFI_MEMORY"] ~ /^\/[a-zA-Z0-9_.\/-]+$/ &&
+            shown>6 && (!saved || shown-saved>=256 || systime()-saved_at>=2)) {
+            cmd=ENVIRON["FIFI_MEMORY"] " draft " turn
+            printf "%s",substr(reply,7) | cmd
+            close(cmd)
+            saved=shown
+            saved_at=systime()
+        }
     }
     next
 }

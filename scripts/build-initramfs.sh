@@ -532,6 +532,12 @@ echo "[initramfs] GUI runtime libraries bundled"
 gcc -std=c11 -O2 -Wall -Wextra -Werror \
     "$REPO_ROOT/fifi/platform/linux/fifi-agent-exec.c" -o "$STAGE/usr/bin/fifi-agent-exec"
 chmod 0755 "$STAGE/usr/bin/fifi-agent-exec"
+gcc -std=c11 -O2 -Wall -Wextra -Werror \
+    "$REPO_ROOT/fifi/platform/linux/fifi-memory.c" -o "$STAGE/usr/bin/fifi-memory" \
+    -lsqlite3 -lcrypto -lz
+ldd "$STAGE/usr/bin/fifi-memory" | awk '/=> \// {print $3}' | while read -r dep; do
+    [ -s "$STAGE/usr/lib/$(basename "$dep")" ] || cp -L "$dep" "$STAGE/usr/lib/$(basename "$dep")"
+done
 
 # Standard read-only hardware tools are also used by the local agent.
 for tool in lscpu lsblk; do

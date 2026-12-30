@@ -35,7 +35,8 @@
 /* ── Window geometry ─────────────────────────────────────────────────────── */
 #define DEF_WIN_W  780
 #define DEF_WIN_H  620
-#define HEADER_H    46
+#define TITLE_H     24  /* compositor-owned title strip */
+#define HEADER_H    (TITLE_H + 46)
 #define INPUT_H     50
 #define PAD         14
 #define BUB_PAD      8
@@ -172,6 +173,7 @@ static int slice_cols(const char *p, int len) {
 /* ── Chat transcript model ───────────────────────────────────────────────── */
 #define ROLE_USER 0
 #define ROLE_AI   1
+#define ROLE_NOTE 2
 #define MAX_MSGS  256
 
 typedef struct { int role; char *text; } Msg;
@@ -204,6 +206,7 @@ static pid_t g_ai_pid      = -1;
 static char g_line[32768], g_reply[16384];
 static size_t g_line_len, g_reply_len;
 static bool g_done, g_limited, g_invalid;
+#include "history.h"
 
 /* ── Word wrap ───────────────────────────────────────────────────────────── */
 typedef struct { const char *p; int len; } Line;
@@ -308,6 +311,7 @@ static void draw_bubble(int y, const Msg *m) {
     }
 }
 
+static void render_input(void);
 static void render(void) {
     if (!g_fb) return;
     fb_fill(0, 0, g_win_w, g_win_h, COL_BG);
@@ -316,11 +320,11 @@ static void render(void) {
     fb_fill(0, 0, g_win_w, HEADER_H, COL_HEADER);
     fb_hline(0, HEADER_H - 1, g_win_w, COL_BORDER);
     /* accent dot */
-    fb_fill(PAD, HEADER_H/2 - 4, 8, 8, COL_ACCENT);
+    fb_fill(PAD, (TITLE_H + HEADER_H)/2 - 4, 8, 8, COL_ACCENT);
     int hx = PAD + 8 + 8;
-    int hy = (HEADER_H - g_font.height) / 2;
+    int hy = (TITLE_H + HEADER_H - g_font.height) / 2;
     hx = fb_str(hx, hy, "FiFi AI", COL_TITLE);
-    fb_str(hx + 12, hy, "offline assistant", COL_SUBTITLE);
+    fb_str(hx + 12, hy, status_text, COL_SUBTITLE);
 
     /* ── Chat area (clipped to [chat_top, chat_bot]) ── */
     int top = chat_top(), bot = chat_bot();
@@ -359,6 +363,10 @@ static void render(void) {
         fb_fill(sbx, ty, 4, thumb, COL_BORDER);
     }
 
+    render_input();
+}
+
+static void render_input(void) {
     /* ── Input bar ── */
     int iy = g_win_h - INPUT_H;
     fb_fill(0, iy, g_win_w, INPUT_H, COL_INPUT_BAR);
@@ -495,14 +503,18 @@ static bool write_request(FILE *fp) {
     fputs("\"}", fp);
     int start = g_nmsgs;
     size_t budget = 6000;
-    while (start > 0 && g_nmsgs - start < 15) {
+    int messages = 0;
+    while (start > 0 && messages < 15) {
+        if (g_msgs[start-1].role == ROLE_NOTE) { --start; continue; }
         size_t n = strlen(g_msgs[start-1].text);
         if (n > budget) break;
         budget -= n;
+        ++messages;
         --start;
     }
     while (start < g_nmsgs && g_msgs[start].role != ROLE_USER) ++start;
     for (int i = start; i < g_nmsgs; ++i) {
+        if (g_msgs[i].role == ROLE_NOTE) continue;
         fprintf(fp, ",{\"role\":\"%s\",\"content\":\"",
                 g_msgs[i].role == ROLE_USER ? "user" : "assistant");
         json_escape_to(fp, g_msgs[i].text);
@@ -515,9 +527,9 @@ static bool write_request(FILE *fp) {
 
 static void ai_start(void) {
     int pfd[2];
-    if (pipe(pfd) < 0) { msgs_add(ROLE_AI, "(internal error: pipe failed)"); return; }
+    if (pipe(pfd) < 0) { msgs_add(ROLE_NOTE, "(internal error: pipe failed)"); return; }
     pid_t pid = fork();
-    if (pid < 0) { close(pfd[0]); close(pfd[1]); msgs_add(ROLE_AI, "(internal error: fork failed)"); return; }
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); msgs_add(ROLE_NOTE, "(internal error: fork failed)"); return; }
     if (pid == 0) {
         close(pfd[0]);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(1);
@@ -574,13 +586,17 @@ static void ai_finish(void) {
     if (g_ai_pipe >= 0) { close(g_ai_pipe); g_ai_pipe = -1; }
     g_ai_pid = -1;
     g_thinking = false;
-    if (g_reply_len) msgs_add(ROLE_AI, g_reply);
+    bool complete = st == 0 && g_done && g_reply_len && !g_invalid;
+    draft_time = 0;
+    checkpoint(complete);
+    turn_id[0] = 0;
+    if (g_reply_len) msgs_add(complete ? ROLE_AI : ROLE_NOTE, g_reply);
     if (WIFEXITED(st) && WEXITSTATUS(st) == 100) {
-        msgs_add(ROLE_AI, "Could not start the local model. Check installation with fifi-ai-install.");
+        msgs_add(ROLE_NOTE, "Could not start the local model. Check installation with fifi-ai-install.");
     } else if (st != 0 || !g_done || !g_reply_len || g_invalid) {
-        msgs_add(ROLE_AI, "The local response was interrupted. Please try again.");
+        msgs_add(ROLE_NOTE, "The local response was interrupted. Please try again.");
     } else if (g_limited) {
-        msgs_add(ROLE_AI, "Reply length limit reached. Ask me to continue.");
+        msgs_add(ROLE_NOTE, "Reply length limit reached. Ask me to continue.");
     }
 }
 
@@ -588,6 +604,18 @@ static void ai_finish(void) {
 static void submit_input(void) {
     if (g_thinking || g_input_len == 0) return;
     g_input[g_input_len] = '\0';
+    g_stick = true;
+    if (history_command(g_input)) {
+        g_input_len = 0; g_input[0] = 0;
+        return;
+    }
+    draft_time = 0; turn_id[0] = 0;
+    if (*chat_id) {
+        char *num = memory_call("begin",chat_id,NULL,g_input);
+        if (num) snprintf(turn_id,sizeof turn_id,"%s",num);
+        else history_error();
+        free(num);
+    }
     msgs_add(ROLE_USER, g_input);
     g_input_len = 0; g_input[0] = '\0';
     g_stick = true;
@@ -658,7 +686,8 @@ int main(void) {
         ipc_send(sock, IPC_APP_TITLE, title, (uint32_t)strlen(title));
     }
 
-    msgs_add(ROLE_AI,
+    open_chat("latest",NULL);
+    if (!g_nmsgs) msgs_add(ROLE_NOTE,
         "Hi! I'm FiFi, your offline assistant running right here on this PC. "
         "Ask me anything and I'll do my best to help.");
 
@@ -673,6 +702,7 @@ int main(void) {
     bool     dirty   = false;
 
     while (running) {
+        bool input_dirty = false;
         struct pollfd pfds[2];
         int nfds = 0;
         pfds[nfds].fd = sock; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
@@ -709,8 +739,10 @@ int main(void) {
                     in_pgot += take; pos += take;
                     if (in_pgot >= in_plen) {
                         if (in_type == IPC_INPUT_KEY && in_plen >= 1) {
-                            handle_key(in_pld ? in_pld[0] : 0);
-                            dirty = true;
+                            uint8_t key = in_pld ? in_pld[0] : 0;
+                            handle_key(key);
+                            if ((key >= 32 && key < 128) || key == 8) input_dirty = true;
+                            else dirty = true;
                         } else if (in_type == IPC_INPUT_MOUSE && in_plen >= 10) {
                             int8_t wheel = (int8_t)in_pld[9];
                             if (wheel != 0) {
@@ -741,7 +773,7 @@ int main(void) {
             bool eof = false;
             size_t before = g_reply_len;
             while ((n = read(g_ai_pipe, buf, sizeof buf)) > 0) ai_append(buf, (size_t)n);
-            if (g_reply_len != before) dirty = true;
+            if (g_reply_len != before) { checkpoint(false); dirty = true; }
             if (n == 0) eof = true;
             else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) eof = true;
             if (eof) { ai_finish(); dirty = true; }
@@ -750,15 +782,20 @@ int main(void) {
         /* ── Animate while thinking / caret blink ── */
         g_tick++;
         if (g_thinking && (g_tick % 20) == 0) dirty = true;
-        if ((g_tick % 25) == 0) dirty = true;   /* caret blink */
+        if (g_input_len && (g_tick % 25) == 0) input_dirty = true;   /* caret blink */
 
         if (dirty && g_fb) {
             render();
             send_frame(sock);
             dirty = false;
+        } else if (input_dirty && g_fb) {
+            render_input();
+            dirty = !fifi_app_ipc_send_region(sock, g_win_w, g_win_h, g_fb,
+                                               0, g_win_h-INPUT_H, g_win_w, INPUT_H);
         }
     }
 
+    if (g_thinking) { draft_time = 0; checkpoint(false); }
     if (g_ai_pid > 0) kill(g_ai_pid, SIGTERM);
     if (g_ai_pipe >= 0) close(g_ai_pipe);
     ipc_send(sock, IPC_APP_CLOSE, NULL, 0);

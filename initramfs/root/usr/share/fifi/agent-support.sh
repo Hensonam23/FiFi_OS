@@ -138,7 +138,7 @@ server_turn() {
     if ! {
         printf '%s' "$body" | curl -q --noproxy '*' -fsSN --max-time 180 "$SERVER/v1/chat/completions" \
             -H 'Content-Type: application/json' --data-binary @- && : > "$complete"
-    } | LC_ALL=C awk -v mode=stream -v replypath="$reply_file" \
+    } | LC_ALL=C FIFI_MEMORY="${MEMORY:-}" awk -v mode=stream -v turn="${turn_id:-}" -v replypath="$reply_file" \
         -f "${FIFI_AGENT_JSON:-/usr/share/fifi/agent-json.awk}" >&2 || [ ! -f "$complete" ]; then
         echo 'The model response was incomplete. No command from it was run.' >&2
         return 1
