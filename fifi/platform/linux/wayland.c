@@ -3552,11 +3552,12 @@ bool wayland_fullscreen_visible(void) {
     return front && front->fullscreen;
 }
 
-/* Some browsers omit idle-inhibit for muted video. Count sustained, large
- * fullscreen updates only. Never treat animation as input for screen lock. */
-bool wayland_fullscreen_animating(uint32_t now) {
+/* A browser may skip idle-inhibit for muted video. Look for sustained
+ * updates in a visible browser or fullscreen surface, including subsurfaces.
+ * A rendering hint must never unlock the session or reset its lock timer. */
+bool wayland_playback_active(uint32_t now) {
+    if (g_wl_minimized) return false;
     wl_surface_t *front = front_toplevel();
-    if (!front || !front->fullscreen) return false;
     for (int ci = 0; ci < MAX_WL_CLIENTS; ++ci) {
         wl_client_t *c = &g_wl_clients[ci];
         if (!c->active) continue;
@@ -3566,11 +3567,19 @@ bool wayland_fullscreen_animating(uint32_t now) {
             wl_surface_t *s = o->data;
             if (!s->last_frame_ms || now - s->last_frame_ms > 1500 ||
                 s->last_frame_ms - s->motion_start_ms < 1500 ||
-                s->own_w < g_w / 3 || s->own_h < g_h / 3) continue;
+                s->own_w < 240 || s->own_h < 135) continue;
             for (int depth = 0; s && depth < 8; ++depth) {
                 if (!s->mapped || s->minimized || s->pending_destroy || s->is_popup) break;
-                if (s == front) return true;
-                if (!s->is_subsurface) break;
+                if (!s->is_subsurface) {
+                    if (s == front && s->fullscreen) return true;
+                    if ((!front || !front->fullscreen) && s->xdg_toplevel_id &&
+                        s->x < g_w && s->y < g_h &&
+                        (int64_t)s->x + s->own_w > 0 && (int64_t)s->y + s->own_h > 0 &&
+                        (strcasestr(s->app_id, "librewolf") || strcasestr(s->app_id, "firefox") ||
+                         strcasestr(s->app_id, "chromium") || strcasestr(s->app_id, "mpv") ||
+                         strcasestr(s->app_id, "vlc"))) return true;
+                    break;
+                }
                 s = surface_parent(s);
             }
         }

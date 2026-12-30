@@ -97,7 +97,7 @@ bool ipc_scene_changed(void);
 int ipc_window_count(void);
 bool wayland_scene_changed(void);
 bool wayland_idle_inhibited(void);
-bool wayland_fullscreen_animating(uint32_t now);
+bool wayland_playback_active(uint32_t now);
 bool wayland_any_mapped(void);
 void ipc_draw_overlays(void);
 void ipc_draw_resize_handles(void);
@@ -1200,8 +1200,8 @@ int main(void) {
             bool inhibit_blanking = fifi_system_profile_policy(g_system_profile)
                                     .inhibit_display_blanking;
             static time_t last_movie;
-            if (!g_locked && !g_blanked && wayland_has_focus() &&
-                wayland_fullscreen_animating((uint32_t)(now_ts.tv_sec * 1000 + now_ts.tv_nsec / 1000000)))
+            if (!g_locked && !g_blanked &&
+                wayland_playback_active((uint32_t)(now_ts.tv_sec * 1000 + now_ts.tv_nsec / 1000000)))
                 last_movie = now_ts.tv_sec;
             if (!g_blanked && !inhibit_blanking && idle_s >= BLANK_TIMEOUT_S &&
                 (g_locked || !last_movie || now_ts.tv_sec - last_movie >= BLANK_TIMEOUT_S)) {
