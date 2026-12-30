@@ -43,6 +43,11 @@ int main(void) {
     pixel(rgba, 0, 0, 255, 255, 255);
     gpu_draw_pixels(1, 2, window, 2, 2, 4, 4, false);
     assert(gpu_read_rgba(rgba)); pixel(rgba, 4, 4, 255, 255, 0);
+    window[0] = 0xff00ff00; /* outside the patch, must stay yellow */
+    window[3] = 0xffff0000;
+    gpu_draw_patched(1, 3, window, 2, 2, 4, 4, false, (gpu_patch_t){2, 1, 1, 1, 1});
+    assert(gpu_read_rgba(rgba)); pixel(rgba, 4, 4, 255, 255, 0);
+    pixel(rgba, 5, 5, 255, 0, 0);
     /* XRGB alpha is ignored even if its byte is zero. */
     uint32_t xrgb = 0x0000ff00;
     gpu_draw_pixels(3, 1, &xrgb, 1, 1, 7, 7, true);

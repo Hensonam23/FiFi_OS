@@ -87,6 +87,10 @@ int main(void) {
     g_focused_idx = -1;
     render(); pixel(45, 55, 0x1d2634); /* higher chrome covers lower body */
     pixel(70, 80, 0x00ff00); pixel(20, 50, 0xff0000);
+    /* Two patches arrived between renders. The second alone is insufficient. */
+    frame(b, 33, 40, 0x000000ff);
+    frame(b, 35, 40, 0x00ff0000);
+    render(); pixel(78, 85, 0x0000ff); pixel(80, 85, 0xff0000);
     /* A client-side alpha byte of zero is still opaque native XRGB. */
     b->minimized = true; render(); pixel(70, 80, 0xff0000);
     b->minimized = false;

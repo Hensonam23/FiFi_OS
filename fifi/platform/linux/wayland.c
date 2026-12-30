@@ -416,6 +416,7 @@ typedef struct {
     size_t       own_cap;     /* allocated bytes of own_pix */
     int32_t      own_w, own_h;/* dimensions of the owned copy */
     uint64_t     content_serial; /* changes whenever committed pixels are copied */
+    uint32_t     last_frame_ms, motion_start_ms;
     int32_t      x, y;        /* position on screen */
     int32_t      w, h;
     char         title[128];
@@ -670,6 +671,13 @@ static void free_obj_data(wl_obj_t *o) {
     o->data = NULL;
 }
 
+static uint32_t wl_now_ms(void);
+static void note_frame(wl_surface_t *s, uint32_t now) {
+    if (!s->last_frame_ms || now - s->last_frame_ms > 500)
+        s->motion_start_ms = now;
+    s->last_frame_ms = now;
+}
+
 /* Copy a client SHM buffer's pixels into the surface's own packed copy.
  * Handles row stride and bounds the read to the actual mapped size so a
  * smaller/short buffer can never cause an out-of-bounds read. */
@@ -707,6 +715,7 @@ static void surface_copy_buffer(wl_surface_t *s, wl_shm_buf_t *b) {
     s->own_h = (int32_t)h;
     s->mapped = true;
     s->content_serial = ++g_content_serial;
+    note_frame(s, wl_now_ms());
 }
 
 /* Server-allocated object ids (zwp_linux_buffer_params.created gives the client
@@ -3521,8 +3530,8 @@ void wayland_send_key(uint32_t evdev_key, uint32_t state) {
 }
 
 /* Only the frontmost mapped toplevel can hide the desktop panels. */
-bool wayland_fullscreen_visible(void) {
-    if (g_wl_minimized) return false;
+static wl_surface_t *front_toplevel(void) {
+    if (g_wl_minimized) return NULL;
     wl_surface_t *front = NULL;
     for (int ci = 0; ci < MAX_WL_CLIENTS; ci++) {
         if (!g_wl_clients[ci].active) continue;
@@ -3535,7 +3544,38 @@ bool wayland_fullscreen_visible(void) {
             if (!front || s->z > front->z) front = s;
         }
     }
+    return front;
+}
+
+bool wayland_fullscreen_visible(void) {
+    wl_surface_t *front = front_toplevel();
     return front && front->fullscreen;
+}
+
+/* Some browsers omit idle-inhibit for muted video. Count sustained, large
+ * fullscreen updates only. Never treat animation as input for screen lock. */
+bool wayland_fullscreen_animating(uint32_t now) {
+    wl_surface_t *front = front_toplevel();
+    if (!front || !front->fullscreen) return false;
+    for (int ci = 0; ci < MAX_WL_CLIENTS; ++ci) {
+        wl_client_t *c = &g_wl_clients[ci];
+        if (!c->active) continue;
+        for (int oi = 0; oi < c->n_objs; ++oi) {
+            wl_obj_t *o = &c->objs[oi];
+            if (o->type != OBJ_SURFACE || !o->data) continue;
+            wl_surface_t *s = o->data;
+            if (!s->last_frame_ms || now - s->last_frame_ms > 1500 ||
+                s->last_frame_ms - s->motion_start_ms < 1500 ||
+                s->own_w < g_w / 3 || s->own_h < g_h / 3) continue;
+            for (int depth = 0; s && depth < 8; ++depth) {
+                if (!s->mapped || s->minimized || s->pending_destroy || s->is_popup) break;
+                if (s == front) return true;
+                if (!s->is_subsurface) break;
+                s = surface_parent(s);
+            }
+        }
+    }
+    return false;
 }
 
 bool wayland_has_focus(void) {

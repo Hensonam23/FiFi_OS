@@ -128,7 +128,12 @@ int main(void) {
     assert(!wayland_fullscreen_visible()); /* a window above the video */
     web->z = 4;
     assert(wayland_fullscreen_visible());
+    assert(!wayland_fullscreen_animating(900));
+    for (unsigned t = 1000; t <= 3000; t += 100) note_frame(web, t);
+    assert(wayland_fullscreen_animating(3200));
+    assert(!wayland_fullscreen_animating(4800));
     web->minimized = true; assert(!wayland_fullscreen_visible());
+    assert(!wayland_fullscreen_animating(3200));
     web->minimized = false;
     web->mapped = false; assert(!wayland_fullscreen_visible());
     web->mapped = true;

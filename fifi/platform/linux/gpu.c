@@ -230,6 +230,11 @@ static void evict(texture_t *t) {
 
 void gpu_draw_pixels(uintptr_t key, uint64_t serial, const uint32_t *pixels,
                      int width, int height, int x, int y, bool opaque) {
+    gpu_draw_patched(key, serial, pixels, width, height, x, y, opaque, (gpu_patch_t){0});
+}
+
+void gpu_draw_patched(uintptr_t key, uint64_t serial, const uint32_t *pixels,
+                      int width, int height, int x, int y, bool opaque, gpu_patch_t patch) {
     if (!active || !pixels || width <= 0 || height <= 0) return;
     texture_t *t = NULL, *oldest = &textures[0];
     for (int i = 0; i < CACHE_SIZE; i++) {
@@ -257,8 +262,20 @@ void gpu_draw_pixels(uintptr_t key, uint64_t serial, const uint32_t *pixels,
         cached_bytes += bytes;
     } else if (t->serial != serial) {
         p_glBindTexture(GL_TEXTURE_2D, t->texture);
-        p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
-                          GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        /* GLES2 lacks a portable unpack row-length parameter. For small
+         * rectangles upload the changed spans. Otherwise send one band. */
+        if (!patch.base || t->serial != patch.base || patch.x < 0 || patch.y < 0 ||
+            patch.w <= 0 || patch.h <= 0 || patch.x > width - patch.w ||
+            patch.y > height - patch.h)
+            patch = (gpu_patch_t){0, 0, 0, width, height};
+        if (patch.h <= 48 && patch.w < width / 2) {
+            for (int row = patch.y; row < patch.y + patch.h; ++row)
+                p_glTexSubImage2D(GL_TEXTURE_2D, 0, patch.x, row, patch.w, 1,
+                                  GL_RGBA, GL_UNSIGNED_BYTE, pixels + row * width + patch.x);
+        } else {
+            p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, patch.y, width, patch.h,
+                              GL_RGBA, GL_UNSIGNED_BYTE, pixels + patch.y * width);
+        }
         t->serial = serial;
     }
     t->used = frame;

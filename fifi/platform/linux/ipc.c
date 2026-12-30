@@ -41,6 +41,7 @@ typedef struct {
     uint32_t *frame_buf; /* native frame pixels (frame_w × frame_h) */
     uint32_t *disp_buf;  /* NULL = use frame_buf directly; else = scaled win_w×win_h copy */
     uint64_t content_serial; /* unique across reconnects that reuse a client slot */
+    gpu_patch_t patch;
     uint64_t instance_id;
     bool     snapped;
     bool     maximized;    /* fully maximized within the desktop work area */
@@ -317,7 +318,8 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
                 } else {
                     /* Snapped: reallocate disp_buf at snap dimensions */
                     free(c->disp_buf);
-                    c->disp_buf = calloc(c->win_w * c->win_h, 4);
+                    c->disp_buf = (fw == c->win_w && fh == c->win_h) ? NULL :
+                        calloc(c->win_w * c->win_h, 4);
                 }
             }
         }
@@ -331,6 +333,12 @@ static void ipc_dispatch(ipc_client_t *c, uint32_t type,
             for (uint32_t row = 0; row < fh; row++)
                 memcpy(c->frame_buf + (fy + row) * c->frame_w + fx,
                        src + row * fw, fw * 4);
+            /* An app that acknowledged its resize needs no CPU scaling. */
+            if (c->disp_buf && c->win_w == c->frame_w && c->win_h == c->frame_h) {
+                free(c->disp_buf);
+                c->disp_buf = NULL;
+            }
+            c->patch = (gpu_patch_t){c->disp_buf ? 0 : c->content_serial, fx, fy, fw, fh};
             /* If disp_buf exists (snapped or user-resized), keep it in sync */
             if (c->disp_buf)
                 scale_buf(c->frame_buf, c->frame_w, c->frame_h,
@@ -878,11 +886,11 @@ static void ipc_paint_zsorted(bool use_floor, uint32_t z_floor) {
         ipc_client_t *c = &g_clients[order[j]];
         if (gpu_active()) {
             console_gpu_flush_layer();
-            gpu_draw_pixels((uintptr_t)c, c->content_serial,
+            gpu_draw_patched((uintptr_t)c, c->content_serial,
                             c->disp_buf ? c->disp_buf : c->frame_buf,
                             c->disp_buf ? (int)c->win_w : (int)c->frame_w,
                             c->disp_buf ? (int)c->win_h : (int)c->frame_h,
-                            (int)c->win_x, (int)c->win_y, true);
+                            (int)c->win_x, (int)c->win_y, true, c->patch);
         } else if (c->disp_buf)
             console_paste_rect(c->disp_buf, c->win_x, c->win_y, c->win_w, c->win_h);
         else
