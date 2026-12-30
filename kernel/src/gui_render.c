@@ -469,11 +469,14 @@ void draw_desktop_info(void) {
         up_str[ri]='\0';
     }
 
+    __attribute__((weak)) const char *platform_os_label(void);
+    const char *os_label = platform_os_label ? platform_os_label() : NULL;
+    if (!os_label) os_label = "FiFi OS " FIFI_OS_VERSION_STR;
     __attribute__((weak)) const char *platform_kernel_str(void);
     const char *kern_str = (platform_kernel_str && platform_kernel_str())
                          ? platform_kernel_str() : "freestanding";
     struct { const char *key; const char *val; } rows[] = {
-        { "OS",       "FiFi OS " FIFI_OS_VERSION_STR },
+        { "OS",       os_label },
         { "Arch",     "x86_64"             },
         { "Kernel",   kern_str             },
         { "Memory",   mem_str              },
@@ -515,7 +518,7 @@ void draw_desktop_info(void) {
     gui_draw_str(tx, ty2, "FiFi OS", g_theme.accent, panel_bg);
     /* version dim text */
     uint64_t ver_x = tx + gui_text_width("FiFi OS") + 14u;
-    gui_draw_str(ver_x, ty2, FIFI_OS_VERSION_STR, 0x00384858u, panel_bg);
+    gui_draw_str(ver_x, ty2, os_label + sizeof("FiFi OS ") - 1, 0x00384858u, panel_bg);
 
     /* Separator */
     console_fill_rect(px + 4u, ty2 + fh + 2u, panel_w - 8u, 1u, 0x00182838u);

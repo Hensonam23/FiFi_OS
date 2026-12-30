@@ -55,7 +55,7 @@ initramfs_sha="$(sha256sum "$OUT/initramfs.cpio.gz" | awk '{print $1}')"
     printf 'initramfs_sha256=%s\n' "$initramfs_sha"
 } > "$OUT/fifi-update.manifest"
 
-gzip -t "$OUT/initramfs.cpio.gz"
+bash "$ROOT/scripts/check-image-version.sh" "$OUT/initramfs.cpio.gz" "$OS_VERSION" "$BUILD_ID" "$CHANNEL"
 
 [[ -f "$SIGNING_KEY" ]] || {
     echo "[package-update] missing release signing key: $SIGNING_KEY" >&2

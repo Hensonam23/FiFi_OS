@@ -765,6 +765,18 @@ bool platform_load_image(const char *path, uint32_t **out_px,
     return true;
 }
 
+#include "desktop_version.h"
+
+const char *platform_os_label(void) {
+    static char label[64];
+    static int initialized;
+    if (!initialized) {
+        if (!desktop_version_read("/etc/fifi-version", label, sizeof label)) label[0] = 0;
+        initialized = 1;
+    }
+    return label[0] ? label : NULL;
+}
+
 const char *platform_kernel_str(void) {
     static char s_buf[48] = "";
     if (s_buf[0]) return s_buf;

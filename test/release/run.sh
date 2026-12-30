@@ -40,7 +40,7 @@ MOCK_BIN="$TMP/bin"
 LOG="$TMP/gh.log"
 mkdir -p "$REPO/scripts" "$REPO/security" "$REPO/build-linux/update-test" \
     "$MOCK_BIN"
-cp "$ROOT/scripts/publish-test-update.sh" "$REPO/scripts/"
+cp "$ROOT/scripts/publish-test-update.sh" "$ROOT/scripts/check-image-version.sh" "$REPO/scripts/"
 cp "$ROOT/VERSION" "$REPO/VERSION"
 printf '/build-linux/\n' > "$REPO/.gitignore"
 
@@ -53,14 +53,13 @@ git -C "$REPO" init -q
 git -C "$REPO" config user.name 'FiFi release test'
 git -C "$REPO" config user.email 'release-test@invalid'
 printf 'release test\n' > "$REPO/README"
-git -C "$REPO" add .gitignore README VERSION scripts/publish-test-update.sh \
+git -C "$REPO" add .gitignore README VERSION scripts/publish-test-update.sh scripts/check-image-version.sh \
     security/release-signing-public.pem
 git -C "$REPO" commit -qm 'Create release test fixture'
 BUILD_ID="$(git -C "$REPO" rev-parse HEAD)"
 
 printf 'kernel fixture\n' > "$REPO/build-linux/update-test/bzImage"
-printf 'initramfs fixture\n' | gzip -c > \
-    "$REPO/build-linux/update-test/initramfs.cpio.gz"
+bash "$ROOT/test/release/image-fixture.sh" "$REPO/build-linux/update-test/initramfs.cpio.gz" "$version" "$BUILD_ID"
 kernel_sha="$(sha256sum "$REPO/build-linux/update-test/bzImage" | awk '{print $1}')"
 initramfs_sha="$(sha256sum "$REPO/build-linux/update-test/initramfs.cpio.gz" | awk '{print $1}')"
 cat > "$REPO/build-linux/update-test/fifi-update.manifest" <<EOF

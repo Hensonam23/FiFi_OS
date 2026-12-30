@@ -91,10 +91,7 @@ printf '%s  %s\n' "$initramfs_sha" "$ASSET_DIR/initramfs.cpio.gz" | sha256sum -c
     echo "[publish-update] initramfs hash does not match the signed manifest" >&2
     exit 1
 }
-gzip -t "$ASSET_DIR/initramfs.cpio.gz" || {
-    echo "[publish-update] initramfs gzip validation failed" >&2
-    exit 1
-}
+bash "$ROOT/scripts/check-image-version.sh" "$ASSET_DIR/initramfs.cpio.gz" "$OS_VERSION" "$BUILD_ID" test
 
 if [[ -s "$TEST_ISO" && -s "$ISO_RELEASE_INFO" ]]; then
     iso_format="$(sed -n 's/^format=//p' "$ISO_RELEASE_INFO")"

@@ -10,6 +10,8 @@ common=(-std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE
         -I"$ROOT/fifi/platform/linux/include" -I"$ROOT/kernel/include"
         -I"$ROOT/kernel/src")
 
+gcc "${common[@]}" "$ROOT/test/presentation/desktop_version.c" -o "$TMP/version"
+"$TMP/version" "$TMP/fifi-version"
 # Compile the presentation path independently so raw KMS ABI changes and the
 # shared console handoff cannot silently break behind the full image build.
 # shellcheck disable=SC2086

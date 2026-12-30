@@ -65,7 +65,7 @@ $(BUILD)/comp/%.o: %.c | $(BUILD)/comp
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Platform files
-$(BUILD)/comp/platform.o: ../platform/linux/platform.c | $(BUILD)/comp
+$(BUILD)/comp/platform.o: ../platform/linux/platform.c ../platform/linux/include/desktop_version.h | $(BUILD)/comp
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/comp/input.o: ../platform/linux/input.c ../platform/linux/include/touchpad_axis.h ../platform/linux/include/touchpad_motion.h | $(BUILD)/comp

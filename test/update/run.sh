@@ -390,7 +390,17 @@ echo "[test-update] release packaging"
 PACKAGE_BUILD="$TMP/package-build"
 mkdir -p "$PACKAGE_BUILD"
 cp "$FIXTURES/bzImage" "$PACKAGE_BUILD/bzImage"
-cp "$FIXTURES/initramfs.cpio.gz" "$PACKAGE_BUILD/initramfs.cpio.gz"
+version=$(tr -d '\r\n' < "$ROOT/VERSION")
+bash "$ROOT/test/release/image-fixture.sh" "$PACKAGE_BUILD/initramfs.cpio.gz" "$version" build-004 0.000
+if FIFI_BUILD_DIR="$PACKAGE_BUILD" FIFI_BUILD_ID=build-004 \
+    FIFI_RELEASE_SIGNING_KEY="$FIXTURES/test-signing-key.pem" \
+    FIFI_RELEASE_PUBLIC_KEY="$ETC/fifi-release-signing.pub" \
+    bash "$ROOT/scripts/package-update.sh" test >"$TMP/stale.log" 2>&1; then
+    echo "signed a stale desktop" >&2; exit 1
+fi
+grep -Fq "inconsistent desktop version" "$TMP/stale.log"
+test ! -f "$PACKAGE_BUILD/update-test/fifi-update.manifest.sig"
+bash "$ROOT/test/release/image-fixture.sh" "$PACKAGE_BUILD/initramfs.cpio.gz" "$version" build-004
 FIFI_BUILD_DIR="$PACKAGE_BUILD" FIFI_BUILD_ID=build-004 \
 FIFI_RELEASE_SIGNING_KEY="$FIXTURES/test-signing-key.pem" \
 FIFI_RELEASE_PUBLIC_KEY="$ETC/fifi-release-signing.pub" \
