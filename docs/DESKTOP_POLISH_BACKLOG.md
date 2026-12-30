@@ -1,18 +1,24 @@
 # Desktop polish and hardware follow-up
 
-Updated December 29, 2026 for V1.050. The Lenovo Legion test laptop runs
-at 2560x1600, 240 Hz. The comparison system is V1.042. New compositor behavior
-still needs an installed boot.
+Updated December 30, 2026. The Lenovo Legion test laptop runs at
+2560x1600, 240 Hz. The V1.050 image had a compositor labeled V1.044.
+V1.051 reads the booted version and checks the actual packaged binary
+against the manifest before signing or publishing.
 
 ## Reports to revisit
 
-- **Steam popup draws a black rectangle.** Capture the next occurrence with
-  its window type, dimensions and parent. Compare the Steam client, menus
-  and game overlay with the desktop and offload profiles.
-- **App Store appears to be missing apps.** The signed catalog and the
-  laptop's local catalog both contain 13 entries. Compare All, Installed,
-  category filtering, search and scroll reachability against those names.
-  Check catalog history for removed entries before adding verified sources.
+- **Steam popup.** The V1.050 startup dialog painted correctly over a
+  black desktop-sized X root. The client and Steam menu then rendered.
+  V1.054 clips the root to visible windows and honors stacking requests.
+  Check the same startup path, separate popups, game overlays and offload.
+- **Store coverage.** V1.052 expands the signed list from 13 to 124 apps.
+  The former live community index had wider coverage without the current
+  download checks. Release metadata resolved for the 123 GitHub entries
+  and LibreWolf on Codeberg. LocalSend and QOwnNotes passed isolated
+  installation checks. Verify launches and upgrades across categories.
+- **Screenshot numbering.** V1.055 reserves a fresh name on disk and
+  reports failed writes. The regression test restarts the counter with
+  an earlier image and a conflicting symlink in place.
 - **AI Chat titlebar overlaps the first row.** The new client reserves the
   compositor title strip and redraws its header after scrolling messages.
   A rendering test covers the header. Verify restored, maximized and narrow

@@ -1,5 +1,16 @@
 # Graphics validation
 
+## December 30 desktop checks
+
+The V1.050 laptop showed an opaque black X desktop around Steam's
+startup dialog. Its main window and drop-down menu rendered correctly.
+V1.054 clips both drawing and mouse input to X windows. The presentation
+suite covers clipping, full-screen games, stack-only placement, polite
+window closure, blocked X writes and GPU texture updates. V1.053 uses
+Wayland damage for partial uploads and falls back to full updates when
+the cached texture is older than the patch base. The shared-memory path
+still copies pixels. Direct scanout and game performance remain open.
+
 ## V1.033 native-window rendering prototype
 
 Measured December 23, 2026 on the same Legion in General mode. The new

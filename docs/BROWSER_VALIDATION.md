@@ -1,5 +1,16 @@
 # Browser playback validation
 
+## December 30 laptop retest
+
+On the V1.050 boot, LibreWolf completed a six-minute muted 720p30 VP9
+test in a separate profile. At 2560x1600 the player reported 10,796
+frames, zero drops and zero stalls. The screen stayed on past the previous
+five-minute timeout. A separate temporary LibreWolf profile with uBlock
+Origin reached the end screen of a ten-minute silent YouTube timer.
+The regular browsing profile, longer sessions, pause, minimize and manual
+lock still need coverage. These results apply to the shipped V1.050
+image, whose compositor carried the older V1.044 version label.
+
 ## December 29 muted playback
 
 LibreWolf on the V1.042 laptop played a looping local 720p30 VP9 test clip in

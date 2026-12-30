@@ -5,10 +5,11 @@ FiFi OS is a Linux desktop for gaming, everyday work and local AI. The
 its own Wayland compositor, window manager, desktop panels, terminal, file
 manager, editor, Settings and other native apps. XWayland supports X11 apps.
 
-**V1.050 beta.** Each source commit advances [VERSION](VERSION). A
+**V1 desktop beta.** Each source commit advances [VERSION](VERSION). A
 single test update can include several commits. Use `fifi version` to check
-the running build, channel and boot state. The full commit ID identifies the
-exact build. Back up important files before installing a beta or changing disks.
+the running build, channel and boot state. The desktop reads the version from
+the booted image. A downloaded update becomes the displayed version after
+the system boots into it. The full commit ID identifies the exact build. Back up important files before installing a beta or changing disks.
 
 ## Using the desktop
 
@@ -18,7 +19,7 @@ exact build. Back up important files before installing a beta or changing disks.
 | Taskbar | Right-click for window actions and Pin or Unpin. Open windows share their pinned icon. Choose **Open another** for an additional window. |
 | Top bar | Network, battery, volume and clock open controls. CPU and memory open System. General, Build, Research and Play select persistent profiles. |
 | Input and audio | Independent libinput mouse and touchpad controls, a hardware cursor where supported, PipeWire and ALSA audio, volume and mute keys. |
-| Apps | The launcher searches installed apps. The App Store uses a curated catalog from the signed OS image. Browser Setup and the Store share browser installations. |
+| Apps | The launcher searches installed apps. The App Store searches 124 curated entries in the signed OS image. Browser Setup and the Store share browser installations. |
 | Graphics | DRM/KMS display, GPU composition and vblank page flips with a software fallback. Native apps can submit changed regions and reuse unchanged textures. |
 | Gaming | Steam runs in a user namespace. On the hybrid test laptop the Intel GPU drives the desktop and Play prefers NVIDIA for games. Individual games and drivers need testing. |
 | Local AI | AI Chat and the terminal share a local model and can reopen saved conversations. Web searches require approval. See [Built-in AI](#built-in-ai). |
@@ -171,8 +172,8 @@ UI issues and the checks needed to close them.
 - [ ] Reproduce the reported freeze and verify sleep, wake, lock, brightness, Wi-Fi rescans, font scrolling, external mouse and touchpad under load.
 - [ ] Repeat full-length YouTube playback in the normal profile. Check windowed and fullscreen playback past idle timeout, pause, minimize and resume.
 - [ ] Check the AI Chat titlebar and scrolling on the installed desktop. Test response quality and latency in both clients under load.
-- [ ] Investigate the black Steam popup. Verify the overlay, game audio and frame pacing in native and Proton games.
-- [ ] Reconcile missing Store entries with the intended catalog. The test image and laptop currently list 13 apps.
+- [ ] Check Steam dialogs and the in-game overlay on both graphics profiles. Verify audio and frame pacing in native and Proton games.
+- [ ] Check the expanded Store catalog on fresh and upgraded systems. Verify installs and launches across all categories.
 - [ ] Import graphics buffers without CPU copies and enable fullscreen direct scanout where supported. Verify the fallback and measure frame times.
 - [ ] Expand Intel, NVIDIA and AMD hardware coverage. Verify installation, recovery, encryption choices and security defaults on clean systems.
 - [ ] Review release artifacts for secrets and development keys, then publish a stable release after the hardware checks pass.
