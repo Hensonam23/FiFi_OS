@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
+#include "../../shared/ai_context.h"
 
 #define LIMIT 65536
 #define DB "history.db"
@@ -91,7 +92,7 @@ static void open_store(void) {
     close(fd);
     check(sqlite3_open_v2(DB,&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_NOFOLLOW,NULL));
     sqlite3_busy_timeout(db, 1500);
-    sql("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;"
+    sql("PRAGMA page_size=4096; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;"
         "PRAGMA foreign_keys=ON; PRAGMA synchronous=EXTRA; PRAGMA journal_mode=DELETE;"
         "PRAGMA auto_vacuum=FULL; PRAGMA max_page_count=16384;"
         "CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY AUTOINCREMENT);"
@@ -193,7 +194,7 @@ static void history(Id id, bool wire, bool context, Id offset) {
                           "WHERE chat=? ORDER BY id DESC LIMIT 20 OFFSET ?) ORDER BY id");
     bind_id(p,1,id); bind_id(p,2,offset);
     char recent[5001]={0};
-    size_t used=0;
+    size_t used=0, sizes[20], first=0, count=0;
     while(row(p)) {
         Id turn=sqlite3_column_int64(p,0);
         char role=sqlite3_column_int(p,3)?'A':'P';
@@ -202,12 +203,21 @@ static void history(Id id, bool wire, bool context, Id offset) {
         if(wire) printf("U%s\036%c%s\036",q,role,a);
         else if(!context) printf("You> %s\nFiFi> %s%s\n",q,a,role=='P'?" [interrupted]":"");
         else {
-            char *buf=NULL;
-            int n=asprintf(&buf,"User: %s\nAssistant: %s%s\n",q,a,role=='P'?" [interrupted]":"");
-            if(n<0) fail("out of memory");
-            if(used+(size_t)n>5000) used=0;
-            if(n<=5000) { memcpy(recent+used,buf,n); used+=n; }
-            recent[used]=0;
+            char *buf=NULL, question[1701], answer[3201];
+            bool large = strlen(q)+strlen(a)>4950;
+            int n=asprintf(&buf,"User: %s\nAssistant: %s%s\n",
+                           large ? fifi_context_excerpt(q,question,sizeof question) : q,
+                           large ? fifi_context_excerpt(a,answer,sizeof answer) : a,
+                           role=='P'?" [interrupted]":"");
+            if(n<0 || (size_t)n>=sizeof recent) fail("context too large");
+            while(used+(size_t)n>=sizeof recent) {
+                size_t drop=sizes[first++];
+                used-=drop;
+                memmove(recent,recent+drop,used);
+            }
+            sizes[count++]=(size_t)n;
+            memcpy(recent+used,buf,n+1);
+            used+=n;
             free(buf);
         }
         free(q); free(a);

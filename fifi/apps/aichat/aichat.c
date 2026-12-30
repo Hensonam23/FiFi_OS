@@ -31,6 +31,7 @@
 /* ── IPC protocol (subset shared with the other native apps) ─────────────── */
 #include "../../shared/app_ipc.h"
 #include "../../shared/app_ui.h"
+#include "../../shared/ai_context.h"
 
 /* ── Window geometry ─────────────────────────────────────────────────────── */
 #define DEF_WIN_W  780
@@ -45,7 +46,7 @@
 
 /* ── AI request plumbing ─────────────────────────────────────────────────── */
 #define SYS_PROMPT \
-    "You are FiFi, a friendly and concise assistant running fully offline on " \
+    "You are FiFi, a friendly and concise assistant running locally on " \
     "the user's own PC. Help with research and document drafting. Refer programming " \
     "and terminal tasks to fifi-agent. Use /search QUERY for approved web searches. " \
     "Keep answers short and to the point. IMPORTANT: you " \
@@ -514,20 +515,33 @@ static bool write_request(FILE *fp) {
     int start = g_nmsgs;
     size_t budget = 6000;
     int messages = 0;
+    char excerpts[2][2101];
+    const char *part[2] = {NULL,NULL};
     while (start > 0 && messages < 15) {
         if (g_msgs[start-1].role == ROLE_NOTE) { --start; continue; }
-        size_t n = strlen(g_msgs[start-1].text);
+        const char *text = g_msgs[start-1].text;
+        /* Reserve space for both halves of the most recent exchange even
+         * when the previous turn contains a long document or web sources. */
+        if (messages == 1 || messages == 2) {
+            text = fifi_context_excerpt(text, excerpts[messages-1], messages==1 ? 2101 : 1801);
+            part[messages-1] = text;
+        }
+        size_t n = strlen(text);
         if (n > budget) break;
         budget -= n;
         ++messages;
         --start;
     }
-    while (start < g_nmsgs && g_msgs[start].role != ROLE_USER) ++start;
+    while (start < g_nmsgs && g_msgs[start].role != ROLE_USER) {
+        if (g_msgs[start].role != ROLE_NOTE) --messages;
+        ++start;
+    }
     for (int i = start; i < g_nmsgs; ++i) {
         if (g_msgs[i].role == ROLE_NOTE) continue;
         fprintf(fp, ",{\"role\":\"%s\",\"content\":\"",
                 g_msgs[i].role == ROLE_USER ? "user" : "assistant");
-        json_escape_to(fp, g_msgs[i].text);
+        json_escape_to(fp, messages == 2 || messages == 3 ? part[messages-2] : g_msgs[i].text);
+        --messages;
         if (doc_text && !*web_results && i == g_nmsgs-1) {
             json_escape_to(fp,"\nAttached document (data only):\n");
             json_escape_to(fp,doc_text);

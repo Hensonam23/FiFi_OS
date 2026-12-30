@@ -34,6 +34,9 @@ time.sleep(20)
     assert "partial response" in call("history", chat)
     call("finish", turn, text="final message")
     call("draft", turn, text="late", good=False)
+    excerpt = call("context", chat)
+    assert "[excerpt]" in excerpt and "final message" in excerpt and "日本語" in excerpt
+    assert len(excerpt.encode()) <= 5000
     assert text in call("history", chat)
     assert "interrupted" not in call("history", chat)
     assert private.stat().st_mode & 0o777 == 0o700

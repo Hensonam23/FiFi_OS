@@ -101,6 +101,17 @@ int main(int argc, char **argv) {
         assert(fread(request, 1, sizeof request - 1, fp) > 0);
         fclose(fp);
         assert(strstr(request, "before/after Enter") && strstr(request, "\"temperature\":0}"));
+        char long_reply[9000], resumed[12000] = {0};
+        memset(long_reply,'x',sizeof long_reply);
+        strcpy(long_reply+sizeof long_reply-5,"tail");
+        msgs_add(ROLE_AI,long_reply);
+        msgs_add(ROLE_USER,"continue");
+        fp=tmpfile();
+        assert(fp && write_request(fp));
+        assert(fread(resumed,1,sizeof resumed-1,fp)>0);
+        fclose(fp);
+        assert(strstr(resumed,"[excerpt]") && strstr(resumed,"tail") &&
+               strstr(resumed,"Typing in terminal") && strstr(resumed,"continue"));
         strcpy(g_input,"/search no network");
         g_input_len = strlen(g_input); submit_input();
         assert(!g_thinking && !*web_query && strstr(g_msgs[g_nmsgs-1].text,"DuckDuckGo"));

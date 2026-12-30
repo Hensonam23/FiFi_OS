@@ -394,7 +394,13 @@ $sources"; fi
                 history="$history$turn"
                 if [ "${#history}" -gt 3800 ]; then history="$previous$turn"; fi
                 if [ "${#history}" -gt 3800 ]; then history="$turn"; fi
-                if [ "${#history}" -gt 5000 ]; then history=""; turn=""; fi
+                if [ "${#history}" -gt 5000 ]; then
+                    history="" turn=""
+                    if [ -n "$chat_id" ] && loaded=$("$MEMORY" context "$chat_id"); then
+                        history="$loaded
+"
+                    fi
+                fi
                 previous=$turn
                 break;;
         esac
