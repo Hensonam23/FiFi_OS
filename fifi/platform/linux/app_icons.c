@@ -17,14 +17,14 @@
 #define FIFI_ICON_DIR "/usr/share/fifi/icons"
 #endif
 extern uint32_t *fifi_load_icon_png(const char *, uint32_t *, uint32_t *);
-enum { MAX_APPS = 96, MAX_ALIASES = 8, THUMB = 128 };
+enum { MAX_APPS = 256, MAX_ALIASES = 8, THUMB = 128 };
 typedef struct {
     char stem[64], path[256], launch[256], alias[MAX_ALIASES][128];
     int aliases;
     uint32_t *pixels, width, height;
     struct timespec mtime;
     off_t bytes;
-    bool tried;
+    bool tried, seen;
 } app_t;
 static app_t apps[MAX_APPS];
 static int count;
@@ -75,9 +75,13 @@ static void extracted_aliases(app_t *a) {
     closedir(d);
 }
 static app_t *add(const char *stem, const char *path) {
-    for (int i = 0; i < count; i++) if (!strcmp(apps[i].path, path)) return &apps[i];
+    for (int i = 0; i < count; i++) if (!strcmp(apps[i].path, path)) {
+        apps[i].seen = true;
+        return &apps[i];
+    }
     if (count >= MAX_APPS) return NULL;
     app_t *a = &apps[count++];
+    *a = (app_t){.seen = true};
     snprintf(a->stem, sizeof a->stem, "%s", stem);
     snprintf(a->path, sizeof a->path, "%s", path);
     alias(a, stem);
@@ -87,6 +91,7 @@ static void discover(void) {
     time_t now = time(NULL);
     if (last_scan == now && count) return;
     last_scan = now;
+    for (int i = 0; i < count; i++) apps[i].seen = false;
     static const struct { const char *label, *id; } builtin[] = {
         {"Terminal","fifi-terminal"}, {"Files","fifi-filebrowser"},
         {"Settings","fifi-settings"}, {"Image Viewer","fifi-imageviewer"},
@@ -118,10 +123,16 @@ static void discover(void) {
         closedir(d);
     }
     for (int i = 0; i < count; i++) {
+        if (!apps[i].seen) {
+            free(apps[i].pixels);
+            apps[i] = apps[--count];
+            i--;
+            continue;
+        }
         struct stat st;
-        if (stat(apps[i].path, &st) == 0 &&
-            (apps[i].mtime.tv_sec != st.st_mtim.tv_sec ||
-             apps[i].mtime.tv_nsec != st.st_mtim.tv_nsec || apps[i].bytes != st.st_size)) {
+        if (stat(apps[i].path, &st) < 0) memset(&st, 0, sizeof st);
+        if (apps[i].mtime.tv_sec != st.st_mtim.tv_sec ||
+            apps[i].mtime.tv_nsec != st.st_mtim.tv_nsec || apps[i].bytes != st.st_size) {
             free(apps[i].pixels); apps[i].pixels = NULL; apps[i].tried = false;
             apps[i].mtime = st.st_mtim; apps[i].bytes = st.st_size;
         }
@@ -162,10 +173,21 @@ static app_t *find_app(const char *app_id, const char *title) {
     const char *tail = app_id ? strrchr(app_id, '.') : NULL;
     canonical(tail ? tail+1 : app_id, short_id, sizeof short_id);
     canonical(title, name, sizeof name);
+    /* LibreOffice changes its Wayland ID after opening a document.
+     * Its desktop entry only advertises the suite's start center. Prefer
+     * exact application IDs, then the suite, then the document title. */
+    static const char *const modules[] = {
+        "soffice", "libreofficestartcenter", "libreofficewriter", "libreofficecalc",
+        "libreofficeimpress", "libreofficedraw", "libreofficemath", "libreofficebase"
+    };
+    const char *suite = "";
+    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; ++i)
+        if (!strcmp(short_id, modules[i])) { suite = "libreoffice"; break; }
+    const char *keys[] = {id, short_id, suite, name};
     app_t *found = NULL;
-    for (int pass = 0; pass < 3 && !found; pass++)
+    for (size_t pass = 0; pass < sizeof keys / sizeof keys[0] && !found; pass++)
         for (int i = 0; i < count; i++)
-            if (matches(&apps[i], pass == 0 ? id : pass == 1 ? short_id : name)) {
+            if (matches(&apps[i], keys[pass])) {
                 found = &apps[i]; break;
             }
     return found;

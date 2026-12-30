@@ -17,6 +17,8 @@ static const uint32_t *check(const char *id,const char *title,uint32_t color) {
 }
 int main(void) {
     assert(!mkdir(FIFI_APPS_DIR,0700)); assert(!mkdir(FIFI_ICON_DIR,0700));
+    text(FIFI_APPS_DIR "/LibreOffice.sh","#!/bin/sh\n");
+    icon(FIFI_APPS_DIR "/LibreOffice.png",112,123,139);
     text(FIFI_APPS_DIR "/Steam.sh","#!/bin/sh\n");
     text(FIFI_APPS_DIR "/LibreWolf.sh","#!/bin/sh\n");
     text(FIFI_APPS_DIR "/Code Editor.sh","#!/bin/sh\n");
@@ -36,6 +38,15 @@ int main(void) {
     check("com.editor.code","New document",0xff46505a);
     check("fifi-settings","Settings",0xff646e78);
     char launch[256];
+    const char *office_ids[] = {"soffice","libreoffice-writer","libreoffice-calc",
+        "org.libreoffice.libreoffice-impress","libreoffice-draw","libreoffice-math",
+        "libreoffice-base","libreoffice-startcenter"};
+    for (size_t i = 0; i < sizeof office_ids / sizeof office_ids[0]; ++i) {
+        check(office_ids[i],"Steam",0xff707b8b);
+        assert(fifi_app_launch_path(office_ids[i],"Untitled",launch,sizeof launch));
+        assert(!strcmp(launch,FIFI_APPS_DIR "/LibreOffice.sh"));
+    }
+    assert(!fifi_app_launch_path("libreoffice-other","Unknown",launch,sizeof launch));
     assert(fifi_app_launch_path("steam", "changing game title", launch, sizeof launch));
     assert(!strcmp(launch, FIFI_APPS_DIR "/Steam.sh"));
     assert(fifi_app_launch_path("org.librewolf.LibreWolf", "Steam", launch, sizeof launch));
@@ -64,5 +75,17 @@ int main(void) {
     last_scan=0;
     const uint32_t *p=fifi_app_icon("steam","Steam",&w,&h);
     assert(p && w==128 && h==32 && p[0]==0xffff0000);
+    assert(!unlink(FIFI_APPS_DIR "/LibreOffice.sh"));
+    last_scan=0;
+    assert(!fifi_app_launch_path("soffice","Untitled",launch,sizeof launch));
+    for (unsigned i=0; i<124; i++) {
+        char path[512]; snprintf(path,sizeof path,FIFI_APPS_DIR "/Tool%u.sh",i);
+        text(path,"#!/bin/sh\n");
+    }
+    last_scan=0;
+    for (unsigned i=0; i<124; i++) {
+        char id[64]; snprintf(id,sizeof id,"tool%u",i);
+        assert(fifi_app_launch_path(id,"Unknown",launch,sizeof launch));
+    }
     puts("[app-icon-test] identities, desktop metadata, cache, refresh and bounded thumbnails PASS");
 }
