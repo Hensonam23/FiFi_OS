@@ -19,6 +19,7 @@ the system boots into it. The full commit ID identifies the exact build. Back up
 | Taskbar | Right-click for window actions and Pin or Unpin. Open windows share their pinned icon. Choose **Open another** for an additional window. |
 | Top bar | Network, battery, volume and clock open controls. CPU and memory open System. General, Build, Research and Play select persistent profiles. |
 | Input and audio | Independent libinput mouse and touchpad controls, a hardware cursor where supported, PipeWire and ALSA audio, volume and mute keys. |
+| Terminal | Ordinary output and streaming AI replies wrap at spaces and reflow with window and font size. A word wider than the grid can span lines. Alternate-screen apps retain their fixed columns. |
 | Apps | The launcher searches installed apps. The App Store searches 124 curated entries in the signed OS image. Browser Setup and the Store share browser installations. |
 | Graphics | DRM/KMS display, GPU composition and vblank page flips with a software fallback. Native apps can submit changed regions and reuse unchanged textures. |
 | Gaming | Steam runs in a user namespace. On the hybrid test laptop the Intel GPU drives the desktop and Play prefers NVIDIA for games. Individual games and drivers need testing. |

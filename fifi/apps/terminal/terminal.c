@@ -93,11 +93,15 @@ typedef struct { uint32_t cp; uint32_t fg; uint32_t bg; } Cell;
 typedef struct {
     Cell     cells[MAX_ROWS][MAX_COLS];
     Cell     scrollback[SCROLLBACK][MAX_COLS];
-    bool     soft_wrap[MAX_ROWS];
-    bool     sb_soft_wrap[SCROLLBACK];
+    /* Zero ends a logical line. Otherwise count only actual cells before
+     * the break. cols+1 includes a separator just beyond the margin. */
+    uint16_t soft_wrap[MAX_ROWS];
+    uint16_t sb_soft_wrap[SCROLLBACK];
     int      sb_w, sb_n, sb_off;  /* ring write ptr, line count, scroll offset */
+    unsigned scrolled;           /* total scrolls, including overwritten rows */
     int      rows, cols, cx, cy;
     bool     wrap;   /* VT100 deferred wrap: last column written, wrap before next glyph */
+    bool     margin_space, alternate, positioned;
     uint32_t fg, bg;
     bool     bold;
     bool     cur_vis, cur_hide, dirty;
@@ -205,14 +209,18 @@ static void fb_str_center(int bx, int by, int bw, int bh, const char *s, uint32_
 
 /* ── Tab cell helpers ────────────────────────────────────────────────────── */
 static void tab_clear_region(Tab *t, int r0, int c0, int r1, int c1) {
-    for (int r = r0; r <= r1 && r < t->rows; r++)
+    for (int r = r0; r <= r1 && r < t->rows; r++) {
+        if (c1 >= t->cols) t->soft_wrap[r] = 0;
         for (int c = c0; c < c1 && c < t->cols; c++)
             t->cells[r][c] = (Cell){ ' ', t->fg, t->bg };
+    }
 }
 
 static void tab_clear_all(Tab *t) {
     tab_clear_region(t, 0, 0, t->rows - 1, t->cols);
+    if (t->sb_n) t->sb_soft_wrap[(t->sb_w + SCROLLBACK - 1) % SCROLLBACK] = 0;
     memset(t->soft_wrap, 0, sizeof(t->soft_wrap));
+    t->wrap = t->margin_space = t->positioned = false;
 }
 
 static void tab_scroll_up(Tab *t) {
@@ -220,8 +228,9 @@ static void tab_scroll_up(Tab *t) {
     t->sb_soft_wrap[t->sb_w] = t->soft_wrap[0];
     t->sb_w = (t->sb_w + 1) % SCROLLBACK;
     if (t->sb_n < SCROLLBACK) t->sb_n++;
+    t->scrolled++;
     memmove(&t->cells[0], &t->cells[1], sizeof(Cell) * MAX_COLS * (t->rows - 1));
-    memmove(&t->soft_wrap[0], &t->soft_wrap[1], sizeof(bool) * (t->rows - 1));
+    memmove(&t->soft_wrap[0], &t->soft_wrap[1], sizeof(t->soft_wrap[0]) * (t->rows - 1));
     for (int c = 0; c < t->cols; c++)
         t->cells[t->rows - 1][c] = (Cell){ ' ', t->fg, t->bg };
     t->soft_wrap[t->rows - 1] = false;
@@ -229,6 +238,7 @@ static void tab_scroll_up(Tab *t) {
 
 static void tab_newline(Tab *t) {
     t->soft_wrap[t->cy] = false;
+    t->positioned = t->margin_space = false;
     t->cx = 0; t->cy++;
     if (t->cy >= t->rows) { t->cy = t->rows - 1; tab_scroll_up(t); }
 }
@@ -271,6 +281,50 @@ static int cp_width(uint32_t cp) {
     return 1;
 }
 
+/* Keep the current word together, even if the PTY delivered it a byte at
+ * a time. A word longer than the grid still needs ordinary column wrapping. */
+static int word_break(const Cell *row, int used, int width, int cols) {
+    int start = used;
+    while (start && row[start - 1].cp != ' ') --start;
+    if (!start || used - start + width > cols) return used;
+    return start;
+}
+
+static void tab_glyph(Tab *t, Cell glyph, int width) {
+    bool prose = !t->alternate && !t->positioned;
+    if (t->wrap || t->cx + width > t->cols) {
+        if (prose && t->wrap && !t->margin_space && glyph.cp == ' ' &&
+            t->cells[t->cy][t->cols-1].cp != ' ') {
+            /* A word fits exactly. Keep the space for a later resize, but
+             * don't indent the next word or advance before a hard newline. */
+            t->margin_space = true;
+            return;
+        }
+        Cell *row = t->cells[t->cy];
+        int used = t->wrap ? t->cols : t->cx;
+        int keep = used;
+        if (prose && t->rows > 1 && !t->margin_space && glyph.cp != ' ')
+            keep = word_break(row, used, width, t->cols);
+        int move = used - keep;
+        t->soft_wrap[t->cy] = keep + (int)t->margin_space;
+        if (++t->cy >= t->rows) {
+            --t->cy;
+            tab_scroll_up(t);
+            if (move) row = t->cells[t->cy - 1];
+        }
+        if (move) {
+            memcpy(t->cells[t->cy], row + keep, move * sizeof(Cell));
+            for (int c = keep; c < used; c++) row[c] = (Cell){' ', t->fg, t->bg};
+        }
+        t->cx = move;
+        t->wrap = t->margin_space = false;
+    }
+    t->cells[t->cy][t->cx] = glyph;
+    if (width == 2) t->cells[t->cy][t->cx + 1] = (Cell){0, glyph.fg, glyph.bg};
+    t->cx += width;
+    if (t->cx == t->cols) { t->cx--; t->wrap = true; }
+}
+
 /* ── CSI / SGR parser ────────────────────────────────────────────────────── */
 
 
@@ -283,6 +337,8 @@ static void tab_handle_csi(Tab *t) {
     /* DEC private: ESC[?Nh / ESC[?Nl */
     if (buf[0] == '?') {
         int n = atoi(buf + 1);
+        if ((n == 1049 || n == 1047 || n == 47) && (cmd == 'h' || cmd == 'l'))
+            t->alternate = cmd == 'h';
         if (cmd == 'h') {
             if (n == 25) { t->cur_hide = false; t->cur_vis = true; }
             if (n == 1049) { tab_clear_all(t); t->cx = t->cy = 0; }
@@ -293,6 +349,10 @@ static void tab_handle_csi(Tab *t) {
         goto done;
     }
 
+    if (strchr("ABCDEFGHdfu", cmd)) {
+        t->positioned = true;
+        t->margin_space = false;
+    }
     /* Cursor save/restore */
     if (cmd == 's') { t->svx = t->cx; t->svy = t->cy; goto done; }
     if (cmd == 'u') { t->cx = t->svx; t->cy = t->svy; goto done; }
@@ -332,7 +392,10 @@ static void tab_handle_csi(Tab *t) {
         }
     } else if (cmd == 'J') {
         int n = atoi(buf);
-        if (n == 2 || n == 3) { tab_clear_all(t); t->cx = t->cy = 0; }
+        if (n == 2 || n == 3) {
+            if (n == 3) t->sb_n = t->sb_w = t->sb_off = 0;
+            tab_clear_all(t); t->cx = t->cy = 0;
+        }
         else if (n == 0) {
             /* erase from cursor to end of screen: current row from cx, subsequent rows from col 0 */
             tab_clear_region(t, t->cy, t->cx, t->cy, t->cols);
@@ -341,6 +404,7 @@ static void tab_handle_csi(Tab *t) {
         else if (n == 1) { tab_clear_region(t, 0, 0, t->cy-1, t->cols); tab_clear_region(t, t->cy, 0, t->cy, t->cx+1); }
     } else if (cmd == 'K') {
         int n = atoi(buf);
+        if (n != 1) t->soft_wrap[t->cy] = 0;
         if (n == 0) for (int c=t->cx; c<t->cols; c++) t->cells[t->cy][c]=(Cell){' ',t->fg,t->bg};
         else if (n==1) for (int c=0; c<=t->cx; c++) t->cells[t->cy][c]=(Cell){' ',t->fg,t->bg};
         else for (int c=0; c<t->cols; c++) t->cells[t->cy][c]=(Cell){' ',t->fg,t->bg};
@@ -361,6 +425,7 @@ static void tab_handle_csi(Tab *t) {
       else if (cmd=='F') { int n=atoi(buf); t->cy -= n?n:1; if(t->cy<0) t->cy=0; t->cx=0; t->wrap=false; }
     else if (cmd == 'P') {
         int n = atoi(buf); if (!n) n=1;
+        if (n < 0 || n > t->cols - t->cx) n = t->cols - t->cx;
         int rem = t->cols - t->cx - n;
         if (rem>0) memmove(&t->cells[t->cy][t->cx], &t->cells[t->cy][t->cx+n], sizeof(Cell)*rem);
         for (int c=t->cols-n; c<t->cols; c++) t->cells[t->cy][c]=(Cell){' ',t->fg,t->bg};
@@ -374,8 +439,10 @@ static void tab_handle_csi(Tab *t) {
         for (int c=t->cx; c<t->cx+n && c<t->cols; c++) t->cells[t->cy][c]=(Cell){' ',t->fg,t->bg};
     } else if (cmd == 'L') {
         int n = atoi(buf); if (!n) n=1;
+        if (n > t->rows - t->cy) n = t->rows - t->cy;
         for (int i=0; i<n; i++) {
             memmove(&t->cells[t->cy+1], &t->cells[t->cy], sizeof(Cell)*MAX_COLS*(t->rows-t->cy-1));
+            memmove(t->soft_wrap+t->cy+1, t->soft_wrap+t->cy, sizeof(t->soft_wrap[0])*(t->rows-t->cy-1));
             tab_clear_region(t, t->cy, 0, t->cy, t->cols);
         }
     } else if (cmd == 'M') {
@@ -419,7 +486,7 @@ static void tab_putc(Tab *t, uint8_t c) {
             if (t->cy > 0) { t->cy--; }
             else {
                 memmove(&t->cells[1], &t->cells[0], sizeof(Cell)*MAX_COLS*(t->rows-1));
-                memmove(&t->soft_wrap[1], &t->soft_wrap[0], sizeof(bool)*(t->rows-1));
+                memmove(&t->soft_wrap[1], &t->soft_wrap[0], sizeof(t->soft_wrap[0])*(t->rows-1));
                 tab_clear_region(t,0,0,0,t->cols); t->soft_wrap[0] = false;
             }
             return;
@@ -445,12 +512,24 @@ static void tab_putc(Tab *t, uint8_t c) {
     }
 
     if (c == 0x1B) { t->in_esc = true; t->in_csi = false; t->csilen = 0; return; }
-    if (c == '\r') { t->cx = 0; t->wrap = false; return; }
+    if (c == '\r') { t->cx = 0; t->wrap = t->margin_space = false; return; }
     if (c == '\n') { t->wrap = false; tab_newline(t); return; }
-    if (c == '\t') { t->wrap = false; t->cx = (t->cx + 8) & ~7; if (t->cx >= t->cols) t->cx = t->cols-1; return; }
+    if (c == '\t') { t->wrap = t->margin_space = false; t->positioned = true; t->cx = (t->cx + 8) & ~7; if (t->cx >= t->cols) t->cx = t->cols-1; return; }
     if (c == 0x08 || c == 0x7F) {
-        t->wrap = false;
-        if (t->cx > 0) { t->cx--; t->cells[t->cy][t->cx] = (Cell){' ', t->fg, t->bg}; }
+        if (t->margin_space) { t->margin_space = false; return; }
+        if (!t->wrap && !t->cx && t->cy && t->soft_wrap[t->cy-1] &&
+            !t->alternate && !t->positioned) {
+            t->cx = t->soft_wrap[--t->cy];
+            t->soft_wrap[t->cy] = 0;
+            if (t->cx > t->cols) { t->cx = t->cols - 1; t->wrap = true; return; }
+        }
+        if (t->wrap) t->wrap = false;
+        else if (t->cx) t->cx--;
+        else return;
+        if (!t->cells[t->cy][t->cx].cp && t->cx) {
+            t->cells[t->cy][t->cx--] = (Cell){' ', t->fg, t->bg};
+        }
+        t->cells[t->cy][t->cx] = (Cell){' ', t->fg, t->bg};
         return;
     }
     if (c == 0x07) return; /* BEL */
@@ -466,41 +545,12 @@ static void tab_putc(Tab *t, uint8_t c) {
             t->utf8cp = (t->utf8cp << 6) | (c & 0x3Fu);
             if (--t->utf8r == 0) {
                 int w = cp_width(t->utf8cp);
-                if (w != 0) {
-                    if (t->wrap) {   /* deferred wrap from the previous glyph */
-                        t->soft_wrap[t->cy] = true;
-                        t->cx = 0; t->wrap = false;
-                        if (++t->cy >= t->rows) { t->cy = t->rows-1; tab_scroll_up(t); }
-                    }
-                    if (w == 2 && t->cx + 1 >= t->cols) {   /* wide glyph won't fit last col */
-                        t->soft_wrap[t->cy] = true;
-                        t->cx = 0;
-                        if (++t->cy >= t->rows) { t->cy = t->rows-1; tab_scroll_up(t); }
-                    }
-                    t->cells[t->cy][t->cx] = (Cell){ t->utf8cp, t->fg, t->bg };
-                    if (w == 2) {
-                        if (t->cx + 1 < t->cols) t->cells[t->cy][t->cx+1] = (Cell){ 0, t->fg, t->bg };
-                        if (t->cx + 2 >= t->cols) { t->cx = t->cols - 1; t->wrap = true; }
-                        else t->cx += 2;
-                    } else {
-                        if (t->cx + 1 >= t->cols) t->wrap = true;
-                        else t->cx++;
-                    }
-                }
+                if (w) tab_glyph(t, (Cell){t->utf8cp, t->fg, t->bg}, w);
             }
         } else { t->utf8r = 0; }
         return;
     }
-
-    /* Plain ASCII */
-    if (t->wrap) {   /* deferred wrap from the previous glyph at the last column */
-        t->soft_wrap[t->cy] = true;
-        t->cx = 0; t->wrap = false;
-        if (++t->cy >= t->rows) { t->cy = t->rows-1; tab_scroll_up(t); }
-    }
-    t->cells[t->cy][t->cx] = (Cell){ c, t->fg, t->bg };
-    if (t->cx + 1 >= t->cols) t->wrap = true;   /* stay in last col; wrap pending */
-    else t->cx++;
+    tab_glyph(t, (Cell){c, t->fg, t->bg}, 1);
 }
 
 /* ── Rendering ───────────────────────────────────────────────────────────── */
@@ -776,79 +826,63 @@ static void send_frame(int fd) {
 /* ── Font size change ────────────────────────────────────────────────────── */
 static void font_change(int delta);  /* forward decl */
 
-/* Reflow rows joined by an automatic terminal wrap when the window grows.
- * Explicit newlines remain separate logical lines.  This is what lets prose
- * already printed by fifi-agent use newly available horizontal space. */
-static void tab_reflow_wider(Tab *t, int new_cols, int new_rows) {
-    Cell out[MAX_ROWS][MAX_COLS];
-    bool out_soft[MAX_ROWS] = {0};
-    Cell blank = { ' ', t->fg, t->bg };
-    int out_rows = 0, mapped_cx = 0, mapped_cy = 0;
-    bool cursor_mapped = false;
-
-    for (int r = 0; r < MAX_ROWS; r++)
-        for (int c = 0; c < MAX_COLS; c++) out[r][c] = blank;
-
-    for (int start = 0; start < t->rows && out_rows < MAX_ROWS; ) {
-        Cell logical[MAX_ROWS * MAX_COLS];
-        int logical_n = 0, cursor_off = -1, end = start;
-        for (;;) {
-            int used = 0;
-            for (int c = t->cols - 1; c >= 0; c--) {
-                if (t->cells[end][c].cp != ' ' && t->cells[end][c].cp != 0) {
-                    used = c + 1; break;
-                }
-            }
-            if (t->soft_wrap[end]) used = t->cols;
-            if (end == t->cy) {
-                cursor_off = logical_n + t->cx;
-                if (used < t->cx) used = t->cx;
-            }
-            if (logical_n + used > (int)(MAX_ROWS * MAX_COLS))
-                used = (int)(MAX_ROWS * MAX_COLS) - logical_n;
-            if (used > 0) {
-                memcpy(&logical[logical_n], t->cells[end], sizeof(Cell) * (size_t)used);
-                logical_n += used;
-            }
-            if (!t->soft_wrap[end] || end + 1 >= t->rows) break;
-            end++;
-        }
-
-        int physical = logical_n > 0 ? (logical_n + new_cols - 1) / new_cols : 1;
-        if (physical > MAX_ROWS - out_rows) physical = MAX_ROWS - out_rows;
-        for (int i = 0; i < logical_n && i < physical * new_cols; i++)
-            out[out_rows + i / new_cols][i % new_cols] = logical[i];
-        for (int i = 0; i + 1 < physical; i++) out_soft[out_rows + i] = true;
-        if (cursor_off >= 0) {
-            mapped_cy = out_rows + cursor_off / new_cols;
-            mapped_cx = cursor_off % new_cols;
-            if (mapped_cy >= out_rows + physical) mapped_cy = out_rows + physical - 1;
-            cursor_mapped = true;
-        }
-        out_rows += physical;
-        start = end + 1;
+/* Replay only logical content, including lines crossing the scrollback
+ * boundary. The same word and wide-cell rules apply at every zoom level. */
+static bool tab_reflow(Tab *t, int cols, int rows) {
+    Tab *out = calloc(1, sizeof *out);
+    if (!out) return false;
+    out->cols = cols; out->rows = rows;
+    out->fg = t->fg; out->bg = t->bg;
+    tab_clear_all(out);
+    int last = t->rows - 1;
+    while (last > t->cy) {
+        int c = t->cols;
+        while (c && t->cells[last][c-1].cp == ' ') c--;
+        if (c) break;
+        last--;
     }
-
-    int drop = out_rows > new_rows ? out_rows - new_rows : 0;
-    int kept = out_rows - drop;
-    for (int r = 0; r < new_rows; r++) {
-        if (r < kept) {
-            memcpy(t->cells[r], out[r + drop], sizeof(Cell) * MAX_COLS);
-            t->soft_wrap[r] = out_soft[r + drop];
-        } else {
-            for (int c = 0; c < MAX_COLS; c++) t->cells[r][c] = blank;
-            t->soft_wrap[r] = false;
+    int cursor_row = 0, cursor_col = 0, offset_row = 0;
+    bool pending = false, margin = false;
+    for (int r = -t->sb_n; r <= last; r++) {
+        int idx = (t->sb_w + r + SCROLLBACK) % SCROLLBACK;
+        const Cell *line = r < 0 ? t->scrollback[idx] : t->cells[r];
+        int count = r < 0 ? t->sb_soft_wrap[idx] : t->soft_wrap[r];
+        if (r == -t->sb_off) offset_row = (int)out->scrolled + out->cy;
+        int used = count ? count : t->cols;
+        if (!count) while (used && line[used-1].cp == ' ') used--;
+        int cursor = r == t->cy ? (t->wrap ? t->cols + (int)t->margin_space : t->cx) : -1;
+        if (cursor > used) used = cursor;
+        for (int i = 0; i <= used; i++) {
+            if (i == cursor) {
+                cursor_row = (int)out->scrolled + out->cy;
+                cursor_col = out->cx;
+                pending = out->wrap;
+                margin = out->margin_space;
+            }
+            if (i == used) break;
+            Cell glyph = i < t->cols ? line[i] : (Cell){' ', t->fg, t->bg};
+            if (glyph.cp) tab_glyph(out, glyph, cp_width(glyph.cp));
         }
+        if (!count && r != last) { out->wrap = false; tab_newline(out); }
     }
-    for (int r = new_rows; r < MAX_ROWS; r++) t->soft_wrap[r] = false;
-    if (cursor_mapped) {
-        t->cy = mapped_cy - drop;
-        t->cx = mapped_cx;
+    t->sb_n = out->sb_n;
+    t->sb_w = out->sb_w;
+    if (t->sb_off) {
+        t->sb_off = (int)out->scrolled - offset_row;
+        if (t->sb_off < 0) t->sb_off = 0;
+        if (t->sb_off > t->sb_n) t->sb_off = t->sb_n;
     }
+    memcpy(t->cells, out->cells, sizeof t->cells);
+    memcpy(t->soft_wrap, out->soft_wrap, sizeof t->soft_wrap);
+    memcpy(t->scrollback, out->scrollback, t->sb_n * sizeof t->scrollback[0]);
+    memcpy(t->sb_soft_wrap, out->sb_soft_wrap, sizeof t->sb_soft_wrap);
+    t->cy = cursor_row - (int)out->scrolled;
     if (t->cy < 0) t->cy = 0;
-    if (t->cy >= new_rows) t->cy = new_rows - 1;
-    if (t->cx >= new_cols) t->cx = new_cols - 1;
-    t->wrap = false;
+    t->cx = cursor_col;
+    t->wrap = pending;
+    t->margin_space = margin;
+    free(out);
+    return true;
 }
 
 /* ── Tab grid recalculation ──────────────────────────────────────────────── */
@@ -863,9 +897,9 @@ static void tab_recalc_grid(Tab *t) {
     if (new_cols == t->cols && new_rows == t->rows) return;
 
     int old_cols = t->cols, old_rows = t->rows;
-    if (new_cols > old_cols) {
-        tab_reflow_wider(t, new_cols, new_rows);
-    } else {
+    if (t->alternate || !tab_reflow(t, new_cols, new_rows)) {
+        t->wrap = t->margin_space = false;
+        memset(t->soft_wrap, 0, sizeof t->soft_wrap);
         if (t->cx >= new_cols) t->cx = new_cols - 1;
         if (t->cy >= new_rows) t->cy = new_rows - 1;
         for (int r = 0; r < new_rows; r++) {
@@ -875,6 +909,8 @@ static void tab_recalc_grid(Tab *t) {
         }
     }
     t->cols = new_cols; t->rows = new_rows;
+    if (t->svx >= new_cols) t->svx = new_cols - 1;
+    if (t->svy >= new_rows) t->svy = new_rows - 1;
     /* Update PTY window size */
     if (t->pty >= 0) {
         struct winsize ws = { .ws_row=(uint16_t)t->rows, .ws_col=(uint16_t)t->cols };
@@ -1088,8 +1124,8 @@ static int reflow_selftest(void) {
             t.cells[r][c] = (Cell){ ' ', t.fg, t.bg };
     for (int c = 0; c < 8; c++) t.cells[0][c].cp = (uint32_t)('a' + c);
     t.cells[1][0].cp = 'i'; t.cells[1][1].cp = 'j';
-    t.soft_wrap[0] = true;
-    tab_reflow_wider(&t, 12, 3);
+    t.soft_wrap[0] = t.cols;
+    if (!tab_reflow(&t, 12, 3)) return 1;
     for (int c = 0; c < 10; c++)
         if (t.cells[0][c].cp != (uint32_t)('a' + c)) return 1;
     if (t.soft_wrap[0] || t.cx != 10 || t.cy != 0) return 1;
